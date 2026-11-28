@@ -23,7 +23,7 @@ Approved by: ______________________  Date: ____________
 | Supabase | Same as above | Keep selling; check status.supabase.com | Automatic |
 | Supabase paused the project (free plan, after a week without use) | Same as above | An owner clicks **Restore** on the project in the Supabase dashboard | Data is kept while paused |
 | GitHub Pages | Every device that has opened the app before | Don't clear the browser's data | Automatic |
-| A till breaks | Other devices | Open the site on a spare device or a phone and enter a device key (make one with `pos.add_terminal` if needed) | Sales not yet synced stay on the broken device; connect it again if it can be turned on |
+| A till breaks | Other devices | Open the site on a spare device or a phone and have an owner sign in on it once (needs the internet) | Sales not yet synced stay on the broken device; connect it again if it can be turned on |
 | A till is lost or stolen | Other devices | Incident steps in [policies.md](policies.md) §7 | Retire its key; change staff passwords |
 | Power cut | Devices on battery or a UPS | Keep selling on battery; keep the router powered if possible | Automatic |
 | Data deleted or damaged | Tills keep selling from their own copy | An owner stops any changes and restores the latest backup into a new project | [Restoring a backup](#restoring-a-backup) |

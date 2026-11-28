@@ -132,15 +132,40 @@ try {
   const appDb = await import(new URL('local-db.js', APP));
   const appSync = await import(new URL('sync-worker.js', APP));
 
-  // A new device asks for its key, then downloads the staff and the items.
-  await answer(terminalKey.toLowerCase());
-  await waitFor('three staff to sign in', () => $('staffGrid').querySelectorAll('.staff-card').length === 3);
-  check('device set up with its key', (await one(`select last_seen_at is not null as seen from public.terminals`)).seen);
+  // A new device has no key and no staff list: it shows the owners, and one
+  // signs in on it once, online, which sets it up. No key is typed.
+  await waitFor('the owners, to set up the till', () => $('staffGrid').querySelectorAll('.staff-card').length === 2
+    && $('loginHint').textContent.includes('set up this till'));
+  await signIn('Rosa Cruz', '111112');
+  await waitFor('a wrong password refused by the server', () => $('loginError').textContent.includes("isn't right"));
+  for (const digit of '111111') $('keypad').querySelector(`[data-key="${digit}"]`).click();
+  await answer('0'); // Rosa's setup shift
+  await waitFor('the dashboard after setting up', () => !$('appShell').hidden && !$('viewDashboard').hidden);
+  const till = await one(`select t.id, t.last_seen_at is not null as seen from public.terminals t where t.name = 'Set up by Rosa Cruz'`);
+  check('the till was set up by the owner signing in, and it syncs', till?.seen && !!(await appDb.getTerminalKey()) && (await appDb.db.users.count()) === 3, till);
+  check('...and the Audit log says who set it up', (await one(`select count(*)::int n from public.activity_log where event_type = 'till_set_up' and actor_id = $1 and entity_id = $2`, [rosaId, till?.id])).n === 1);
 
-  // A wrong password, then the right one; the shift opens with the drawer's cash.
+  // Ending a shift always asks for a blind count, even with nothing taken.
+  $('logoutBtn').click();
+  $('endShiftBtn').click();
+  await waitFor('the end-of-shift count', () => !$('endShiftOverlay').hidden && !$('countStep').hidden);
+  $('countSubmitBtn').click();
+  await waitFor('an empty count refused', () => $('countStatus').textContent.includes('Enter the amount'));
+  type($('countedCash'), '0');
+  $('countSubmitBtn').click();
+  await waitFor('the result', () => !$('resultStep').hidden);
+  $('resultDoneBtn').click();
+  await waitFor('three staff to sign in', () => $('staffGrid').querySelectorAll('.staff-card').length === 3 && $('loginHint').textContent.includes('Tap your name'));
+
+  // A wrong password, then the right one; the shift opens with a blind count
+  // of the drawer: no amount is suggested, and an empty one is refused.
   await signIn('Ana Reyes', '9999');
   await waitFor('the wrong password message', () => $('loginError').textContent.includes('Wrong password'));
   for (const digit of '1234') $('keypad').querySelector(`[data-key="${digit}"]`).click();
+  const startCount = await waitFor('the start-of-shift count', () => doc.querySelector('.overlay-top'));
+  check('the start-of-shift count suggests no amount', startCount.querySelector('input').value === '', startCount.querySelector('input').value);
+  startCount.querySelector('[data-ok]').click();
+  await waitFor('an empty start count refused', () => !startCount.querySelector('.dialog-error').hidden);
   await answer('500');
   await waitFor('the Sell screen', () => !$('appShell').hidden && !$('viewBilling').hidden && $('navItems').querySelector('[data-view]'));
   const cashierMenu = [...$('navItems').querySelectorAll('[data-view]')].map((b) => b.dataset.view).join();
@@ -283,7 +308,8 @@ try {
   // An owner: every screen loads.
   await signIn('Rosa Cruz', '111111');
   await answer('0'); // the owner's own shift starts with an empty drawer
-  await waitFor('the dashboard', () => !$('viewDashboard').hidden && $('dashSales').textContent.includes('₱'));
+  // (it still shows the ₱0.00 from setting up the till until the new numbers come)
+  await waitFor('the dashboard', () => !$('viewDashboard').hidden && $('dashSales').textContent.includes('₱') && $('dashSales').textContent !== '₱0.00').catch(() => {});
   check('dashboard shows the cash sale', !$('dashSales').textContent.includes('₱0.00'), $('dashSales').textContent);
   await waitFor("the dashboard's sales graph", () => $('dashTrend').querySelector('.chart-line, .chart-end'));
   check("the dashboard's graph is today's, by the hour, beside yesterday", $('dashTrendTitle').textContent === 'Sales today, by the hour'
@@ -494,21 +520,21 @@ try {
   $('reportNext').click();
   await reportOf('This month');
 
-  // The till's key is replaced (say the old one leaked): Sync now asks for
-  // the new one, checks it with the server, and sends what waited meanwhile.
+  // The till's key is retired (say it leaked): Sync now says the till isn't
+  // connected and keeps what waits; an owner signing in again connects it
+  // with a new key, and what waited goes up.
   await server.query(`update public.terminals set is_active = false`);
-  const newKey = (await one(`select pos.add_terminal('Front counter, new key') as k`)).k;
+  const oldKey = await appDb.getTerminalKey();
   await openScreen('stock'); // logs "view_opened": something waiting to be sent
   const waiting = await waitFor('something waiting to be sent', async () => (await appDb.db.outbox_queue.toArray())
     .find((i) => i.payload.event_type === 'view_opened' && i.payload.details?.view === 'stock')?.payload.id);
   $('syncNowBtn').click();
-  const keyPrompt = await waitFor('the new-key prompt', () => [...doc.querySelectorAll('.overlay-top')].find((o) => o.textContent.includes('new key')), 30_000);
-  keyPrompt.querySelector('input').value = 'WRONG-KEY-1234';
-  keyPrompt.querySelector('[data-ok]').click();
-  await waitFor('a wrong key refused in the dialog', () => !keyPrompt.querySelector('.dialog-error').hidden && keyPrompt.querySelector('.dialog-error').textContent.includes("doesn't accept"));
-  await answer(newKey);
+  await waitFor('the till says it is not connected', () => toasts().includes("isn't connected"), 30_000);
+  await signOut();
+  await signIn('Rosa Cruz', '111111');
+  await waitFor('Rosa back on her shift', () => !$('appShell').hidden);
   await waitFor('what waited reaches the server with the new key', async () => (await one(`select count(*)::int n from public.activity_log where id = $1`, [waiting])).n === 1, 30_000);
-  check('a replaced key: asked for, checked, saved', (await appDb.getTerminalKey()) === newKey);
+  check('a retired key: an owner signing in connects the till again', (await appDb.getTerminalKey()) !== oldKey);
 
   // Left alone, the till locks itself; the shift stays open.
   const realNow = Date.now;

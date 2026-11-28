@@ -119,7 +119,22 @@ check('offline sign-in: Laravel $2y$ hash works in bcryptjs', await bcrypt.compa
 
 // ---------------------------------------------------------------------------
 // Sign-in to the server
-refused('login needs the terminal key', await rpc(db, 'pos_login', { auth: { terminal_id: 'term-1' }, args: { user_id: owner1, pin: '111111' } }), 401);
+// A till with no working key is set up by an owner signing in on it; a
+// cashier can't, and their password isn't even tried (so the internet can't
+// guess 4-digit passwords without a till).
+refused('a till with no key: a cashier cannot set it up', await rpc(db, 'pos_login', { auth: { terminal_id: 'term-new' }, args: { user_id: cashier, pin: '1234' } }), 422, 'An owner signs in');
+check('...and their password was not tried', (await one(`select failed_pin_attempts n from public.users where id = $1`, [cashier])).n === 0);
+res = await rpc(db, 'pos_login', { auth: { terminal_id: 'term-new', terminal_key: 'RETIRED-KEY' }, args: { user_id: owner1, pin: '111111' } });
+ok('a till with no working key: an owner signing in sets it up', res);
+const newTillKey = res.body.terminal_key;
+check('...its key comes with the sign-in', /^[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){5}$/.test(newTillKey ?? '') && typeof res.body.token === 'string', res.body);
+ok('...and the till syncs with it', await rpc(db, 'pos_catalog', { auth: { terminal_id: 'term-new', terminal_key: newTillKey }, args: { since: '2999-01-01T00:00:00Z' } }));
+check('...on the activity log, by that owner', (await one(`select count(*)::int n from public.activity_log a join public.terminals t on t.id = a.entity_id
+  where a.event_type = 'till_set_up' and a.actor_id = $1 and t.name = 'Set up by Owner One'`, [owner1])).n === 1);
+check('a till with a working key gets no new one', !('terminal_key' in (await rpc(db, 'pos_login', { auth: T(), args: { user_id: owner1, pin: '111111' } })).body));
+res = await rpc(db, 'pos_owners', { auth: {}, args: {} });
+check("a till not set up yet sees the owners' names, nothing else", res.status === 200 && res.body.length === 2
+  && res.body.every((u) => u.role === 'owner' && Object.keys(u).sort().join() === 'full_name,id,role'), res.body);
 refused('login malformed pin', await rpc(db, 'pos_login', { auth: T(), args: { user_id: owner1, pin: '12' } }), 422, "isn't right");
 refused('login unknown user', await rpc(db, 'pos_login', { auth: T(), args: { user_id: randomUUID(), pin: '111111' } }), 422);
 res = await rpc(db, 'pos_login', { auth: T(), args: { user_id: cashier, pin: '9999' } });

@@ -80,7 +80,7 @@ site, the devices it runs on, and everyone who uses them.
   Supabase project's members. Anything not needed is removed.
 - If a secret may have been exposed, replace it: reset the database password
   in Supabase and update `SUPABASE_DB_URL`; for a device key, retire it
-  (§5) and make a new one with `pos.add_terminal`.
+  (§5); the device gets a new one when an owner next signs in on it.
 
 ## 5. Using POS devices
 

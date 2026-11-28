@@ -16,7 +16,7 @@ import {
   printSlip, fmtDateTime,
 } from './ui.js';
 
-const UNITS = [['pc', 'piece (pc)'], ['bag', 'bag'], ['sheet', 'sheet'], ['roll', 'roll'], ['kg', 'kilo (kg)'], ['ft', 'foot (ft)']];
+const UNITS = [['pc', 'piece (pc)'], ['bag', 'bag'], ['sheet', 'sheet'], ['roll', 'roll'], ['bundle', 'bundle'], ['kg', 'kilo (kg)'], ['ft', 'foot (ft)']];
 for (const id of ['addItemUnit', 'editItemUnit']) {
   $(id).innerHTML = UNITS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
 }

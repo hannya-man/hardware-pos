@@ -4,7 +4,7 @@
 // movements are written here first and pushed up through the outbox.
 //
 // sync_meta holds two different credentials:
-//   terminal_key — set once when the device is provisioned; used for sync.
+//   terminal_key — sent by the server when an owner first signs in here; used for sync.
 //   auth_token   — a per-person token, fetched only when a screen needs to
 //                  read the server (see session.js).
 
@@ -69,7 +69,6 @@ export async function getTerminalId() {
 
 export const getTerminalKey = () => getSyncMeta('terminal_key');
 export const setTerminalKey = (key) => setSyncMeta('terminal_key', key);
-export const isProvisioned = async () => (await getTerminalKey()) !== null;
 
 export const getAuthToken = () => getSyncMeta('auth_token');
 export const setAuthToken = (token) => setSyncMeta('auth_token', token);
@@ -80,12 +79,3 @@ export const getOpenShift = (terminal_id, cashier_id) => db.shift_logs
   .where('status').equals('open')
   .filter((s) => s.terminal_id === terminal_id && s.cashier_id === cashier_id)
   .first();
-
-// The cash counted when this terminal's last shift ended: the next shift's
-// starting cash, since the money stays in the drawer.
-export async function lastCountedCash(terminal_id) {
-  const closed = await db.shift_logs.where('terminal_id').equals(terminal_id)
-    .filter((s) => s.status === 'closed' && s.counted_cash != null)
-    .sortBy('ended_at');
-  return closed.at(-1)?.counted_cash ?? 0;
-}

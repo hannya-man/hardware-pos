@@ -57,13 +57,23 @@ check('request shape: { auth, args }', lastRequest.fn === 'pos_catalog' && lastR
 check('publishable key sent as apikey only', lastRequest.headers.apikey === 'sb_publishable_test' && !lastRequest.headers.Authorization, lastRequest.headers);
 
 // --- search in English or Bisaya -------------------------------------------
-const found = async (query) => (await searchProducts(query)).map((p) => p.sku).sort().join(' ');
+const found = async (query) => (await searchProducts(query, 500)).map((p) => p.sku).sort().join(' ');
 const rebars = 'BAR-001 BAR-002 BAR-003 BAR-004 BAR-005 BAR-006';
 check('Bisaya search: kabelya, kabilya, and kabil (still typing) find the rebar', await found('rebar') === rebars
   && await found('kabelya') === rebars && await found('Kabilya') === rebars && await found('kabil') === rebars, await found('kabelya'));
 check('...words in any order: tubo pvc baga is the thick PVC pipes', await found('tubo pvc baga') === 'PVC-001 PVC-003 PVC-010 PVC-012 PVC-014', await found('tubo pvc baga'));
 check('...lansang finds the CWN too, and stainless lababo the wash basin', await found('lansang #3') === 'NAIL-005 NAIL-010'
   && await found('stainless lababo') === 'BATH-001', [await found('lansang #3'), await found('stainless lababo')]);
+const roofing = await found('yero');
+check('...atop (or atup) is the roofing, like yero; semento and cemento the cement', roofing.split(' ').length === 24 && await found('atop') === roofing
+  && await found('atup') === roofing && await found('cemento') === await found('cement') && await found('semento') === await found('cement'), [await found('atop'), await found('cemento')]);
+const galvanized = (await db.products.toArray()).filter((p) => /\bGI\b|galvanized/i.test(p.name)).map((p) => p.sku).sort().join(' ');
+check('...gi, GI, galvanized and galvanized iron all find the GI and galvanized items', galvanized.split(' ').length > 25
+  && await found('gi') === galvanized && await found('GI') === galvanized && await found('galvanized') === galvanized
+  && await found('galvanized iron') === galvanized, [galvanized, await found('galvanized iron')]);
+check('...dugtong sa tubo nga PE is the PE coupling; polyethylene the PE fittings, not every pipe', await found('dugtong sa tubo nga PE') === 'PVC-016'
+  && await found('polyethylene') === 'PVC-016 PVC-017 PVC-018' && await found('dugtong sa') === 'PVC-016', [await found('dugtong sa tubo nga PE'), await found('polyethylene')]);
+check('...island dressing is the Island Adhesive', await found('island dressing') === 'ADH-003', await found('island dressing'));
 check('...English and SKUs as before', await found('rebar 10') === 'BAR-004' && await found('bar-004') === 'BAR-004' && await found('zzz') === '');
 
 // --- sign in, offline then online ---------------------------------------

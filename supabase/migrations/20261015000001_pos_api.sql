@@ -1306,9 +1306,10 @@ begin
   return 'The customer''s name and phone number were removed.';
 end $$;
 
--- Registers a device and returns its key. The key is shown this once and
--- only its sha256 is kept: type it into the device's "Set up this terminal"
--- box. To retire a device, set is_active to false on its terminals row.
+-- Registers a device and returns its key; only its sha256 is kept. pos_login
+-- calls this when an owner signs in on a device without a working key, and
+-- the device keeps the key itself. To retire a device, set is_active to
+-- false on its terminals row.
 create or replace function pos.add_terminal(p_name text) returns text
 language plpgsql set search_path = '' as $$
 declare
@@ -1398,6 +1399,10 @@ end $$;
 -- offline from its own copy; this is the same password, checked here, and
 -- the only place the code is checked. code_required says the password was
 -- right and the code is still missing; two_factor_checked that it was checked.
+-- A till with no working key (new, or its key retired) is set up by an
+-- owner signing in on it: terminal_key comes back with the sign-in, so no
+-- one types a key. Only owners can, so the internet can't guess cashier
+-- passwords here.
 create or replace function public.pos_login(auth jsonb, args jsonb default '{}'::jsonb) returns jsonb
 language plpgsql security definer set search_path = '' set timezone = 'UTC' as $$
 declare
@@ -1405,14 +1410,23 @@ declare
   v_user public.users;
   v_problem text;
   v_token text;
+  v_new_till boolean := false;
+  v_till_key text;
 begin
-  perform pos.require_terminal(auth);
+  begin
+    perform pos.require_terminal(auth);
+  exception when sqlstate 'PT401' then
+    v_new_till := true;
+  end;
   if v_pin !~ '^(\d{4}|\d{6})$' then
     perform pos.fail(422, 'That password isn''t right — try again.');
   end if;
   select * into v_user from public.users u where u.id = pos.uuid_or_null(args ->> 'user_id') and u.is_active;
   if not found then
     perform pos.fail(422, 'That password isn''t right — try again.');
+  end if;
+  if v_new_till and v_user.role <> 'owner' then
+    perform pos.fail(422, 'This till isn''t connected to the server yet. An owner signs in on it once to connect it.');
   end if;
 
   v_problem := pos.check_pin(v_user.id, v_pin, auth, args ->> 'code');
@@ -1429,9 +1443,24 @@ begin
   insert into public.api_tokens (user_id, terminal_id, token_hash)
   values (v_user.id, coalesce(nullif(auth ->> 'terminal_id', ''), 'unknown'), pos.sha256_hex(v_token));
 
+  if v_new_till then
+    v_till_key := pos.add_terminal('Set up by ' || v_user.full_name);
+    perform pos.record_activity(auth, v_user.id, 'till_set_up', 'terminal',
+      (select t.id from public.terminals t where t.api_key_hash = pos.sha256_hex(pos.normalize_key(v_till_key))));
+  end if;
+
   return jsonb_build_object('user', pos.user_json(v_user), 'token', v_token,
-    'two_factor_checked', v_user.role = 'owner' and v_user.totp_enabled);
+    'two_factor_checked', v_user.role = 'owner' and v_user.totp_enabled)
+    || case when v_till_key is null then '{}'::jsonb else jsonb_build_object('terminal_key', v_till_key) end;
 end $$;
+
+-- The owners' names, for a till not set up yet: it has no staff list until
+-- one of them signs in on it. Nothing else about them.
+create or replace function public.pos_owners(auth jsonb default '{}'::jsonb, args jsonb default '{}'::jsonb) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', u.id, 'full_name', u.full_name, 'role', u.role) order by u.full_name), '[]'::jsonb)
+  from public.users u where u.role = 'owner' and u.is_active
+$$;
 
 -- Ends this sign-in. Done at every sign-out, so the next person never
 -- inherits it.

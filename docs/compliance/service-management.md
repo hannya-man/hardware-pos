@@ -32,9 +32,9 @@ server functions (Supabase), and the devices.
 | Reset a cashier's password | Owner | **Staff → Edit** |
 | Reset an owner's password, or turn off their two-factor login (lost phone) | Owner with Supabase access | SQL Editor: `pos.reset_password`, `pos.turn_off_two_factor` ([DEPLOY.md](../../DEPLOY.md#owner-accounts)) |
 | Two-factor login for an owner | That owner | **Staff → Edit** on their own account **→ Set up** |
-| Replace a device's key (seen by someone it shouldn't have been) | Owner | SQL Editor: `pos.add_terminal`, then retire the old key; the device asks for the new one |
+| Replace a device's key (seen by someone it shouldn't have been) | Owner | Table Editor > terminals: set the old key's `is_active` to false; the device gets a new key when an owner next signs in on it |
 | Remove someone's access | Owner | **Staff → Deactivate** (signs them out everywhere at once) |
-| Set up a new device | Owner | SQL Editor: `select pos.add_terminal('Device name');`, then enter the key on the device |
+| Set up a new device | Owner | Open the site on the device and sign in there once, online; it sets itself up |
 | Retire a device | Owner | **Table Editor → terminals →** set `is_active` to `false` |
 | New item, price or count | Owner | **Stock** |
 | Remove a customer's details | Owner | [policies.md](policies.md) §8 |

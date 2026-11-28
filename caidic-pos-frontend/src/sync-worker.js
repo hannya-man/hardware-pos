@@ -4,12 +4,13 @@
 //
 // The server is Supabase: Postgres functions (supabase/migrations) called at
 // /rest/v1/rpc/<name>. Routine sync authenticates as the TERMINAL (its key,
-// set once when the device is provisioned), never as whoever is signed in.
+// which the server sends when an owner first signs in on it), never as
+// whoever is signed in.
 // Screens that read the server use a per-person token instead (session.js).
 
 import {
   db, getTerminalId, getSyncMeta, setSyncMeta,
-  getTerminalKey, getAuthToken, setAuthToken, clearAuthToken,
+  getTerminalKey, setTerminalKey, getAuthToken, setAuthToken, clearAuthToken,
 } from './local-db.js';
 
 // The project's address (https://<ref>.supabase.co) and its publishable key
@@ -46,20 +47,22 @@ export const setActiveShift = (id) => { activeShiftId = id; };
 
 // Calls one server function with { auth, args }. The terminal id and the
 // shift go with every call, so actions taken there land in the right shift.
-// mode 'terminal': device credential (catalog pull, outbox push, sign-in);
-// terminalKey tries a key other than the saved one.
+// mode 'terminal': device credential (catalog pull, outbox push).
+// mode 'login': the device credential if it has one (sign-in; an owner's
+// sign-in sets up a till without one).
 // mode 'user': per-person token for screens that read the server.
+// mode 'none': no credential (the owners' names, for a till not set up yet).
 // A failure says why: err.offline when the server couldn't be reached (or
 // is down), else err.status and the server's answer in err.body.
-async function rpc(fn, args = {}, { mode = 'user', terminalKey = null } = {}) {
+async function rpc(fn, args = {}, { mode = 'user' } = {}) {
   if (!serverConfigured) {
     throw new Error('This copy of the app was built without its server address (VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY).');
   }
 
   const auth = { terminal_id: await getTerminalId(), shift_id: activeShiftId };
-  if (mode === 'terminal') {
-    auth.terminal_key = terminalKey ?? await getTerminalKey();
-    if (!auth.terminal_key) throw new AuthRequiredError('terminal');
+  if (mode === 'terminal' || mode === 'login') {
+    auth.terminal_key = await getTerminalKey();
+    if (!auth.terminal_key && mode === 'terminal') throw new AuthRequiredError('terminal');
   } else if (mode === 'user') {
     auth.token = await getAuthToken();
     if (!auth.token) throw new AuthRequiredError('user');
@@ -100,24 +103,21 @@ async function rpc(fn, args = {}, { mode = 'user', terminalKey = null } = {}) {
   throw Object.assign(new Error(`${fn} failed: ${res.status}${message ? `: ${message}` : ''}`), { status: res.status, body, offline: res.status >= 500 });
 }
 
-// Whether the server takes this terminal key: 'ok', 'rejected', or
-// 'unknown' (no connection to ask). Checked before a typed key is saved.
-export async function checkTerminalKey(key) {
-  try {
-    await rpc('pos_catalog', { since: '2999-01-01T00:00:00Z' }, { mode: 'terminal', terminalKey: key });
-    return 'ok';
-  } catch (err) {
-    return err instanceof AuthRequiredError ? 'rejected' : 'unknown';
-  }
-}
+// The owners' names, for a till that isn't set up yet.
+export const fetchOwners = () => rpc('pos_owners', {}, { mode: 'none' });
 
 // Swaps a person's password, and an owner's authenticator code when they use
 // two-factor login, for a server token (the caller decides whether to keep
 // it). The server checks the code: the till never has the secret. A refusal
 // with err.body.code_required means the password was right and only the
 // code is missing; two_factor_checked on success says the code was checked.
-export const requestLogin = (user_id, password, code = null) =>
-  rpc('pos_login', { user_id, pin: password, ...(code ? { code } : {}) }, { mode: 'terminal' });
+// An owner signing in on a till without a working key sets it up: the
+// server sends the till's new key with the token, and it's kept.
+export async function requestLogin(user_id, password, code = null) {
+  const login = await rpc('pos_login', { user_id, pin: password, ...(code ? { code } : {}) }, { mode: 'login' });
+  if (login?.terminal_key) await setTerminalKey(login.terminal_key);
+  return login;
+}
 
 export async function requestToken(user_id, password, code = null) {
   return (await requestLogin(user_id, password, code)).token;

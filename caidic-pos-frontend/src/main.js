@@ -2,11 +2,11 @@
 // shift), and Sync now.
 
 import { isDark, toggleTheme } from './theme.js'; // first: the colours are set before anything is drawn
-import { db, isProvisioned, setTerminalKey, getTerminalKey, getTerminalId, getOpenShift, lastCountedCash, getSyncMeta, setSyncMeta } from './local-db.js';
+import { db, getTerminalId, getOpenShift, getSyncMeta, setSyncMeta } from './local-db.js';
 import { verifyStaffLogin } from './input-handler.js';
 import {
-  startSyncWorker, pullCatalog, forceFullSync, flushOutbox, retryFailedOutbox, openShift, closeShift, shiftCash,
-  forgetServerLogin, recordFailedSignIn, serverConfigured, checkTerminalKey, requestLogin, saveServerLogin,
+  startSyncWorker, pullCatalog, forceFullSync, flushOutbox, retryFailedOutbox, openShift, closeShift,
+  forgetServerLogin, recordFailedSignIn, serverConfigured, fetchOwners, requestLogin, saveServerLogin,
 } from './sync-worker.js';
 import { verifyTotp } from './totp.js';
 import { session, setSession, log, connectToServer } from './session.js';
@@ -91,8 +91,6 @@ async function boot() {
 
   if (!serverConfigured) toast("This copy of the app wasn't built with its server address, so it can't sync.", 'error');
 
-  if (!(await isProvisioned())) await askForTerminalKey();
-
   let online = null;
   let unsynced = 0;
   const drawStatus = () => {
@@ -114,7 +112,7 @@ async function boot() {
       unsynced = ids.length;
       drawStatus();
     },
-    onNeedsProvisioning: () => askForTerminalKey({ fromSync: true }),
+    onNeedsProvisioning: () => tillNotConnected({ fromSync: true }),
   });
 
   await pullCatalog().catch(() => {});
@@ -134,60 +132,40 @@ async function boot() {
 }
 
 // ---------------------------------------------------------------------------
-// The terminal key: asked for when the device is set up, and again whenever
-// the server stops taking it (an owner replaced a key that leaked, say).
-// Sales and everything else made meanwhile stay on the device and go up as
-// soon as the new key is in. A key is checked with the server before it's
-// saved, unless there's no internet to ask.
+// No key to type: a till is connected to the server when an owner signs in on
+// it (pos_login sends its key). When the server stops taking a till's key
+// (an owner retired it, say), sales and everything else stay on the device
+// and go up once an owner signs in on it again.
 // ---------------------------------------------------------------------------
 
-const KEY_ASK_AGAIN_MS = 10 * 60_000;
-let keyPrompt = null;
-let keyAskedAt = 0;
+const NOT_CONNECTED = "This till isn't connected to the server, so sales are kept here and not sent yet. An owner signing in on it connects it again. Nothing is lost.";
+let notConnectedAt = 0;
 
-function askForTerminalKey({ fromSync = false } = {}) {
-  if (keyPrompt) return keyPrompt;
-  // Sync notices every 15 seconds: ask then at most every 10 minutes, and
-  // never on top of a checkout or another dialog (the next notice asks).
-  if (fromSync && (Date.now() - keyAskedAt < KEY_ASK_AGAIN_MS || document.querySelector('.overlay:not([hidden])'))) {
-    return Promise.resolve(false);
-  }
-  keyPrompt = (async () => {
-    const replacing = !!(await getTerminalKey());
-    const key = await showPrompt(replacing ? "Enter this till's new key" : 'Set up this terminal', {
-      message: replacing
-        ? "The server doesn't accept this till's key any more, so sales are kept here and not sent yet. Enter the new key from an owner (made in Supabase with pos.add_terminal). Nothing made on this till is lost."
-        : "This device hasn't been set up yet. Enter its one-time terminal key.",
-      placeholder: 'Terminal key',
-      confirmLabel: 'Save',
-      cancelLabel: fromSync ? 'Later' : 'Cancel',
-      onConfirm: async (value) => ((await checkTerminalKey(value.trim())) === 'rejected'
-        ? "The server doesn't accept that key. Check it with an owner and try again." : null),
-    });
-    keyAskedAt = Date.now();
-    if (!key?.trim()) {
-      if (fromSync) toast('Sales stay on this till until it has a working key. It will ask again in 10 minutes.', 'error');
-      return false;
-    }
-    await setTerminalKey(key.trim());
-    if (replacing) {
-      toast('Key saved. Anything waiting on this till is being sent now.');
-      flushOutbox().catch(() => {});
-      pullCatalog().catch(() => {});
-    }
-    return true;
-  })().finally(() => { keyPrompt = null; });
-  return keyPrompt;
+// Sync notices every 15 seconds: said then at most every 10 minutes.
+function tillNotConnected({ fromSync = false } = {}) {
+  if (fromSync && Date.now() - notConnectedAt < 10 * 60_000) return;
+  notConnectedAt = Date.now();
+  toast(NOT_CONNECTED, 'error');
 }
 
 // ---------------------------------------------------------------------------
 // Sign-in. The password is checked offline against this device's synced PIN
 // hashes. Owners use 6 digits, plus an authenticator code if two-factor is
-// on, which only the server can check (it alone has the secret).
+// on, which only the server can check (it alone has the secret). A till not
+// set up yet has no staff list: it shows the owners' names from the server,
+// and one of them signs in online to set it up.
 // ---------------------------------------------------------------------------
 
+let setupOwners = new Map(); // id -> owner, while this till has no staff list
+
 async function renderStaffGrid() {
-  const users = await db.users.filter((u) => u.is_active !== false).sortBy('full_name');
+  let users = await db.users.filter((u) => u.is_active !== false).sortBy('full_name');
+  setupOwners = new Map();
+  if (!users.length && serverConfigured) {
+    users = await fetchOwners().catch(() => []);
+    setupOwners = new Map(users.map((u) => [u.id, u]));
+  }
+  $('loginHint').textContent = setupOwners.size ? 'An owner signs in once to set up this till' : 'Tap your name to start your shift';
   $('staffGrid').innerHTML = users.length
     ? users.map((u) => `
         <button type="button" class="staff-card" data-id="${esc(u.id)}">
@@ -195,12 +173,12 @@ async function renderStaffGrid() {
           <span class="staff-name">${esc(u.full_name)}</span>
           <span class="staff-role">${esc(u.role)}</span>
         </button>`).join('')
-    : '<p class="empty-note">No staff on this device yet. Tap Sync staff list to check again.</p>';
+    : '<p class="empty-note">No staff on this device yet. Connect to the internet, then tap Sync staff list.</p>';
 }
 
 $('staffGrid').addEventListener('click', async (e) => {
   const card = e.target.closest('[data-id]');
-  const user = card && await db.users.get(card.dataset.id);
+  const user = card && (await db.users.get(card.dataset.id) ?? setupOwners.get(card.dataset.id));
   if (user) openPinPad(user);
 });
 
@@ -259,6 +237,10 @@ async function pressKey(key) {
 }
 
 async function checkPin() {
+  if (setupOwners.has(selectedUser.id)) {
+    typedPassword = pin;
+    return setUpTill();
+  }
   const { approved, user, locked } = await verifyStaffLogin(selectedUser.id, pin);
   if (!approved) {
     recordFailedSignIn({ user_id: selectedUser.id, step: 'password', locked: !!locked }).catch(() => {});
@@ -266,15 +248,33 @@ async function checkPin() {
   }
   typedPassword = pin; // before a two-factor step reuses the keypad
 
-  if (user.role === 'owner' && user.totp_enabled) {
-    stage = 'totp';
-    pin = '';
-    $('pinPrompt').textContent = 'Enter the 6-digit code from your authenticator app';
-    $('loginError').textContent = '';
-    return renderPinDots();
-  }
-
+  if (user.role === 'owner' && user.totp_enabled) return askForCode();
   await signIn(user);
+}
+
+function askForCode() {
+  stage = 'totp';
+  pin = '';
+  $('pinPrompt').textContent = 'Enter the 6-digit code from your authenticator app';
+  $('loginError').textContent = '';
+  renderPinDots();
+}
+
+// An owner setting up this till signs in online: the server checks the
+// password (and code), sends the till's key, then the staff list comes down.
+async function setUpTill(code = null) {
+  try {
+    const login = await requestLogin(selectedUser.id, typedPassword, code);
+    await forceFullSync();
+    const user = await db.users.get(selectedUser.id);
+    if (!user) return loginFailed("The staff list didn't download. Tap Back, then try again.");
+    setupOwners = new Map();
+    toast('This till is set up and connected.');
+    return signIn(user, login.token);
+  } catch (err) {
+    if (err.body?.code_required) return askForCode();
+    return loginFailed(err.offline ? 'Setting up this till needs the internet once. Connect, then try again.' : err.message);
+  }
 }
 
 // The server checks the code (wrong ones count toward its lock and go on the
@@ -282,6 +282,7 @@ async function checkPin() {
 // they can still sign in to sell; owner screens ask for a code once it's back.
 async function checkTotp() {
   const code = pin;
+  if (setupOwners.has(selectedUser.id)) return setUpTill(code);
   try {
     const login = await requestLogin(selectedUser.id, typedPassword, code);
     // A server not yet updated doesn't check codes: this device does, as it
@@ -351,15 +352,16 @@ async function enterApp(user, logEvent, password = null, { connected = false } =
   let shift = await getOpenShift(terminalId, user.id);
   const resumed = !!shift;
   if (!shift) {
-    const lastCount = await lastCountedCash(terminalId);
+    // A blind count: no amount is suggested, so what's entered is what was counted.
     const cash = await showPrompt(`Hi, ${user.full_name.split(' ')[0]}! Start your shift`, {
-      message: 'How much cash is in the drawer right now?',
-      value: String(lastCount || 0),
+      message: 'Count all the money in the drawer and enter the total (0 if it is empty).',
+      placeholder: '0.00',
       inputmode: 'decimal',
       confirmLabel: 'Start shift',
       cancelLabel: null,
+      onConfirm: (value) => (sanitizeDecimal(value).trim() ? null : 'Enter the amount you counted (0 if the drawer is empty).'),
     });
-    await openShift({ cashier_id: user.id, opening_cash: Number(sanitizeDecimal(cash ?? '')) || 0 });
+    await openShift({ cashier_id: user.id, opening_cash: Number(sanitizeDecimal(cash)) || 0 });
     shift = await getOpenShift(terminalId, user.id);
   }
 
@@ -499,12 +501,6 @@ setInterval(async () => {
 $('endShiftBtn').addEventListener('click', async () => {
   closeModal('signOutOverlay');
   await pullCatalog().catch(() => {}); // learns of voids approved elsewhere, so they leave the count
-  const cash = await shiftCash(session.shiftId);
-  if (!cash.opening && !cash.cashIn) {
-    await closeShift({ shift_id: session.shiftId, counted_cash: null });
-    toast('Shift ended. No cash to count this time.');
-    return signOut();
-  }
   $('countedCash').value = '';
   setStatus('countStatus');
   $('countStep').hidden = false;
@@ -562,9 +558,8 @@ async function syncNow() {
     if (await forceFullSync()) {
       const [items, staff] = await Promise.all([db.products.count(), db.users.count()]);
       toast(`Synced. This device has ${items} items and ${staff} staff accounts.`);
-    } else if (await askForTerminalKey()) { // the server didn't take this till's key
-      await forceFullSync();
-      toast('Synced with the new key.');
+    } else if (await db.users.count()) { // a till not set up yet shows the owners instead
+      tillNotConnected();
     }
 
     if (session.user) await SCREENS.find((s) => s.key === activeView)?.render();

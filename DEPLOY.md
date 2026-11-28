@@ -25,15 +25,13 @@ Set it up once, in this order.
    6. `supabase/starting-stock.sql` (optional): 100 of each item in the store,
       like the local test setup. Skip it if you'll enter real counts on the
       Stock screen.
-3. Still in the SQL Editor, add the owners and register the first device:
+3. Still in the SQL Editor, add the owners:
 
    ```sql
    select pos.add_staff('Rosa Cruz', 'owner', '123456');   -- owners use 6 digits
    select pos.add_staff('Carlo Cruz', 'owner', '654321');  -- voids need two owners
-   select pos.add_terminal('Front counter');
    ```
 
-   `pos.add_terminal` shows the device's key **once**. Copy it for step 4.
    Cashiers can be added later from the Staff screen; owner accounts only
    here (see [Owner accounts](#owner-accounts)).
 4. Click **Connect** at the top of the project and copy the **Project URL**
@@ -85,22 +83,17 @@ workflow** on the Actions tab does it by hand.
 
 ## 4. Each device
 
-Open the site. The first time, it asks for a terminal key: enter the one from
-`pos.add_terminal`. The device then downloads the staff list and the items, and
-people can sign in. Every device (or browser) needs its own key:
-
-```sql
-select pos.add_terminal('Stockroom tablet');
-```
+Open the site. The first time, it shows only the owners: one of them signs in
+(this needs the internet once). The device then gets its own key from the
+server by itself, downloads the staff list and the items, and everyone can
+sign in. Nobody types a key. Each device appears in **Table Editor >
+terminals** as "Set up by" that owner, and on the Audit log.
 
 To retire a device, open **Table Editor > terminals** and set its
-`is_active` to `false`.
-
-To give a device a new key (say its key was seen by someone it shouldn't
-have been), make one with `pos.add_terminal`, then retire the old key as
-above. Within a few minutes the device asks for the new key (or straight away
-on **Sync now**); type it in. Nothing it made meanwhile is lost: sales stay on
-the device and go up once the new key is in.
+`is_active` to `false`. It keeps its sales on the device and says it isn't
+connected; the next time an owner signs in on it, it gets a new key and
+sends what waited. Nothing it made meanwhile is lost. For a lost or stolen
+device, retire it and change the passwords of the owners who used it.
 
 ## Owner accounts
 
