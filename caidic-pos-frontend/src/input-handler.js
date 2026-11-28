@@ -58,7 +58,7 @@ const GI = [' gi ', 'galvanized'];
 const BISAYA = {
   semento: ['cement'], cemento: ['cement'], kabilya: ['rebar'], tubo: ['pipe', 'tube'], siko: ['elbow'],
   lansang: ['nail', 'cwn'], payong: ['umbrella'], alambre: ['wire'], sin: ROOFING, yero: ROOFING, atop: ROOFING,
-  lababo: ['wash basin'], inidoro: ['toilet'], pultahan: ['door'], trapal: ['tarpaulin'],
+  lababo: ['wash basin'], inidoro: ['toilet'], inodoro: ['toilet'], yahong: ['bowl'], pultahan: ['door'], trapal: ['tarpaulin'],
   dugtong: ['coupling'], polyethylene: [' pe '], gi: GI, galvanized: GI, iron: GI, dressing: ['island adhesive'],
   baga: ['thick'], nipis: ['thin'], dako: ['large'], gamay: ['small'],
   pula: ['red'], asul: ['blue'], berde: ['green'], puti: ['white'], itom: ['black'], dalag: ['yellow'],

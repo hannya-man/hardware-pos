@@ -73,6 +73,9 @@ check('...gi, GI, galvanized and galvanized iron all find the GI and galvanized 
   && await found('galvanized iron') === galvanized, [galvanized, await found('galvanized iron')]);
 check('...dugtong sa tubo nga PE is the PE coupling; polyethylene the PE fittings, not every pipe', await found('dugtong sa tubo nga PE') === 'PVC-016'
   && await found('polyethylene') === 'PVC-016 PVC-017 PVC-018' && await found('dugtong sa') === 'PVC-016', [await found('dugtong sa tubo nga PE'), await found('polyethylene')]);
+const bowls = 'BATH-003 BATH-004 BATH-005';
+check('...yahong (or yahung) is a toilet bowl; inodoro and inidoro the toilets', await found('yahong') === bowls && await found('yahung') === bowls
+  && await found('yahong semento') === 'BATH-004' && await found('inodoro') === await found('inidoro') && await found('inodoro') !== '', [await found('yahong'), await found('inodoro')]);
 check('...island dressing is the Island Adhesive', await found('island dressing') === 'ADH-003', await found('island dressing'));
 check('...English and SKUs as before', await found('rebar 10') === 'BAR-004' && await found('bar-004') === 'BAR-004' && await found('zzz') === '');
 
