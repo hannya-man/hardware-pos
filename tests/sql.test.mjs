@@ -415,6 +415,15 @@ check('sale has items, cashier, no void', listed.items.length === 2 && listed.ca
 res = await rpc(db, 'pos_sales', { auth: U(o1), args: { shift_id: shiftId, status: 'completed' } });
 check('sales by shift', res.body.data.length === 3);
 refused('sales bad date', await rpc(db, 'pos_sales', { auth: U(o1), args: { from: 'soon' } }), 422);
+check("a sale line has its unit (from an older till: the item's unit), never a cost", listed.items.every((i) => i.unit && !('cost_snapshot' in i))
+  && listed.items.find((i) => i.name_snapshot === cement.product.name)?.unit === cement.product.unit, listed.items);
+res = await rpc(db, 'pos_sales', { auth: U(o1), args: { cashier_id: cashier } });
+check("sales by staff: only that person's", res.body.total === (await one(`select count(*)::int n from public.sales where cashier_id = $1`, [cashier])).n
+  && res.body.data.every((s) => s.cashier.id === cashier), res.body.total);
+res = await rpc(db, 'pos_sales', { auth: U(o1), args: { cashier_id: cashier, payment_method: 'credit' } });
+check('sales by payment: only the credit sale, with totals for it alone', res.body.data.length === 1 && res.body.data[0].id === creditSaleId
+  && Object.keys(res.body.totals).join() === 'credit', res.body.totals);
+refused('sales by a made-up person', await rpc(db, 'pos_sales', { auth: U(o1), args: { cashier_id: 'nobody' } }), 422);
 
 res = await rpc(db, 'pos_shifts', { auth: U(o1), args: { cashier_id: cashier } });
 ok('shifts', res);
@@ -842,6 +851,74 @@ if (intoWeek > 300 && intoWeek < 7 * 86400 - 300) {
 }
 res = await rpc(db, 'pos_sales_report', { auth: U(o1), args: { period: 'year', offset: -3 } });
 check('sales report: a negative offset means this period', res.status === 200 && res.body.offset === 0, res.body.offset);
+
+// From one day to another: the same sums as the period with the same days.
+{
+  const today = (await one(`select to_char(now() at time zone 'Asia/Manila', 'YYYY-MM-DD') d`)).d;
+  const range = async (from, to) => rpc(db, 'pos_sales_report', { auth: U(o1), args: { from, to } });
+  const day = (await rpc(db, 'pos_sales_report', { auth: U(o1), args: { period: 'day' } })).body;
+  res = await range(today, today);
+  check('sales report from today to today: like Today, by the hour', res.status === 200 && res.body.period === 'range' && res.body.bucket === 'hour'
+    && res.body.days === 1 && res.body.series.length === 24 && near(res.body.totals.amount, day.totals.amount) && res.body.offset === 0, res.body.totals ?? res);
+  const weekNow = (await rpc(db, 'pos_sales_report', { auth: U(o1), args: { period: 'week' } })).body;
+  res = await range(weekNow.first_day, weekNow.last_day);
+  const r = res.body;
+  check('sales report from Monday to Sunday: like This week, by the day, against the days before', res.status === 200 && r.bucket === 'day' && r.series.length === 7
+    && near(r.totals.amount, weekNow.totals.amount) && near(r.totals.previous_amount, weekNow.totals.previous_amount) && r.previous_series.length === 7
+    && r.first_day === weekNow.first_day && r.last_day === weekNow.last_day && near(sumOf(r.items), r.totals.amount), [r.totals, weekNow.totals]);
+  const long = new Date(Date.parse(`${today}T00:00:00Z`) - 120 * 86400e3).toISOString().slice(0, 10);
+  res = await range(long, today);
+  check('sales report over 121 days: by the month, still adding up', res.status === 200 && res.body.bucket === 'month' && res.body.series.length >= 4
+    && res.body.series.length <= 5 && near(sumOf(res.body.series), res.body.totals.amount) && res.body.days === 121, res.body.series?.map((b) => b.at));
+  res = await range('2020-01-01', '2020-01-31');
+  check('sales report: a range that is over', res.status === 200 && res.body.offset === 1 && res.body.totals.count === 0 && res.body.series.length === 31, res.body.offset);
+  refused('sales report: the last day before the first', await range(today, long), 422, 'before the first');
+  refused('sales report: more than a year', await range('2020-01-01', '2021-06-01'), 422, 'at most a year');
+  refused('sales report: not a date', await range('soon', today), 422);
+}
+
+// Profit: an owner sets an item's cost price (never sent to tills); each line
+// sold keeps the cost at the time, with the unit the till sold it by.
+{
+  const today = (await one(`select to_char(now() at time zone 'Asia/Manila', 'YYYY-MM-DD') d`)).d;
+  const report = async () => (await rpc(db, 'pos_sales_report', { auth: U(o1), args: { from: today, to: today } })).body;
+  const before = await report();
+  check('profit: nothing with a cost yet', near(before.totals.profit, 0) && near(before.totals.costed_amount, 0)
+    && before.items.every((x) => x.profit === null), before.totals);
+  refused('a cost price below 0', await rpc(db, 'pos_product_update', { auth: U(o1), args: { id: cement.product.id, cost_price: -1 } }), 422);
+  refused('cashiers set no cost price', await rpc(db, 'pos_product_update', { auth: U(cashierToken), args: { id: cement.product.id, cost_price: 1 } }), 403);
+  res = await rpc(db, 'pos_product_update', { auth: U(o1), args: { id: cement.product.id, cost_price: 200 } });
+  check('an owner sets the cost price', res.status === 200 && near(res.body.cost_price, 200), res.body);
+  check('the cost change is on the activity log, without the amount', (await one(`select details from public.activity_log where event_type = 'item_details_updated'
+    and entity_id = $1 order by client_created_at desc limit 1`, [cement.product.id])).details.changed_fields.includes('cost_price'));
+  const stock = (await rpc(db, 'pos_stock', { auth: U(o1), args: {} })).body;
+  check("the Stock screen shows owners the cost", near(stock.find((p) => p.id === cement.product.id).cost_price, 200));
+  const tillCatalog = (await rpc(db, 'pos_catalog', { auth: T(), args: {} })).body;
+  check("a till's catalog never has a cost", tillCatalog.products.length > 0 && tillCatalog.products.every((p) => !('cost_price' in p)));
+
+  const sold = saleItem({ sale: randomUUID(), shift: null, lines: [{ ...cement, qty: 2 }], tendered: 1e5 });
+  sold.payload.items[0].unit_snapshot = 'half dozen';
+  res = await rpc(db, 'pos_sync_push', { auth: T(), args: { items: [sold] } });
+  const line = await one(`select unit_snapshot, cost_snapshot::float c from public.sale_items where id = $1`, [sold.payload.items[0].id]);
+  check('a line sold keeps the unit the till sold it by and the cost then', Object.values(res.body.results)[0]?.ok && line.unit_snapshot === 'half dozen' && line.c === 200, line);
+  await rpc(db, 'pos_product_update', { auth: U(o1), args: { id: cement.product.id, cost_price: 250 } });
+  const after = await report();
+  const lines = await all(`select i.quantity::float q, i.line_total::float t, i.cost_snapshot::float c from public.sale_items i join public.sales s on s.id = i.sale_id
+    where i.product_id = $1 and s.status = 'completed' and s.client_created_at >= (date_trunc('day', now() at time zone 'Asia/Manila') at time zone 'Asia/Manila')`, [cement.product.id]);
+  const expected = lines.reduce((t, l) => t + l.t - l.q * (l.c ?? 250), 0); // older lines: the cost now
+  const cementRow = after.items.find((x) => x.product_id === cement.product.id);
+  check("profit: each line at its own cost, older ones at today's; only items with a cost count", near(cementRow.profit, expected)
+    && near(after.totals.profit, expected) && near(after.totals.costed_amount, cementRow.amount) && near(cementRow.costed_amount, cementRow.amount)
+    && after.items.filter((x) => x.product_id !== cement.product.id).every((x) => x.profit === null), { expected, cementRow, totals: after.totals });
+  res = await rpc(db, 'pos_sales', { auth: U(o1), args: { from: new Date(Date.now() - 60e3).toISOString() } });
+  check('the Sales screen shows the unit sold by, and no cost', res.body.data.find((s) => s.id === sold.entity_id)?.items[0].unit === 'half dozen'
+    && !JSON.stringify(res.body).includes('cost'), res.body.data[0]?.items);
+  res = await rpc(db, 'pos_product_update', { auth: U(o1), args: { id: cement.product.id, cost_price: null } });
+  check('an owner clears the cost price', res.status === 200 && res.body.cost_price === null, res.body);
+  const sku = (await rpc(db, 'pos_next_sku', { auth: U(o1), args: { category_id: cement.product.category_id } })).body.sku;
+  res = await rpc(db, 'pos_product_create', { auth: U(o1), args: { sku, name: 'Hinge 3 in.', category_id: cement.product.category_id, unit: 'dozen', unit_price: 120, cost_price: 90 } });
+  check('a new item with its cost price, sold by the dozen', res.status === 200 && near(res.body.cost_price, 90) && res.body.unit === 'dozen', res.body);
+}
 
 // ---------------------------------------------------------------------------
 // Orders wait for stock: a count stops at 0, what's missing goes on order,

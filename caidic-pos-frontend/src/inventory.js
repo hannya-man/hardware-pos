@@ -16,7 +16,7 @@ import {
   printSlip, fmtDateTime,
 } from './ui.js';
 
-const UNITS = [['pc', 'piece (pc)'], ['bag', 'bag'], ['sheet', 'sheet'], ['roll', 'roll'], ['bundle', 'bundle'], ['kg', 'kilo (kg)'], ['ft', 'foot (ft)']];
+const UNITS = [['pc', 'piece (pc)'], ['bag', 'bag'], ['sheet', 'sheet'], ['roll', 'roll'], ['bundle', 'bundle'], ['quarter dozen', 'quarter dozen (3 pcs)'], ['half dozen', 'half dozen (6 pcs)'], ['dozen', 'dozen (12 pcs)'], ['kg', 'kilo (kg)'], ['ft', 'foot (ft)']];
 for (const id of ['addItemUnit', 'editItemUnit']) {
   $(id).innerHTML = UNITS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
 }
@@ -24,6 +24,7 @@ for (const id of ['addItemUnit', 'editItemUnit']) {
 const refreshCatalog = () => pullCatalog().catch(() => {}); // keep this terminal's offline copy in step
 const pushNow = () => flushOutbox().catch(() => {}); // so server lists include what was just saved here
 const numberOr = (id, fallback) => ($(id).value.trim() === '' ? fallback : Number($(id).value));
+const costOf = (id) => numberOr(id, null); // left empty: no cost price
 
 // ---------------------------------------------------------------------------
 // STOCK
@@ -135,6 +136,7 @@ function openEditItem(row) {
   $('editItemStoreQty').value = row.store_good;
   $('editItemWarehouseQty').value = row.warehouse_good;
   $('editItemReorder').value = Number(row.reorder_level ?? 10);
+  $('editItemCost').value = row.cost_price == null ? '' : Number(row.cost_price);
   setStatus('editItemStatus');
   openModal('editItemOverlay');
 }
@@ -146,8 +148,10 @@ $('editItemSubmitBtn').addEventListener('click', async () => {
   const warehouse = numberOr('editItemWarehouseQty', editing.warehouse_good);
   if (!name || !(unit_price > 0)) return setStatus('editItemStatus', 'Enter a name and a price above 0.', 'err');
   if (!(store >= 0) || !(warehouse >= 0)) return setStatus('editItemStatus', 'Counts can’t be below 0.', 'err');
+  const cost_price = costOf('editItemCost');
+  if (cost_price !== null && !(cost_price >= 0)) return setStatus('editItemStatus', 'The cost price can’t be below 0.', 'err');
 
-  const payload = { name, unit: $('editItemUnit').value, unit_price, reorder_level: numberOr('editItemReorder', 0) };
+  const payload = { name, unit: $('editItemUnit').value, unit_price, cost_price, reorder_level: numberOr('editItemReorder', 0) };
   if (store !== editing.store_good) payload.store_qty = store;
   if (warehouse !== editing.warehouse_good) payload.warehouse_qty = warehouse;
 
@@ -197,7 +201,7 @@ const fillItemCategories = () => {
 };
 
 $('addItemOpenBtn').addEventListener('click', async () => {
-  for (const id of ['addItemSku', 'addItemName', 'addItemPrice']) $(id).value = '';
+  for (const id of ['addItemSku', 'addItemName', 'addItemPrice', 'addItemCost']) $(id).value = '';
   $('addItemStoreQty').value = $('addItemWarehouseQty').value = '0';
   $('addItemUnit').value = 'pc';
   $('addItemReorder').value = '10';
@@ -267,6 +271,7 @@ $('addItemSubmitBtn').addEventListener('click', async () => {
     category_id: $('addItemCategory').value,
     unit: $('addItemUnit').value,
     unit_price: Number($('addItemPrice').value),
+    cost_price: costOf('addItemCost'),
     store_qty: numberOr('addItemStoreQty', 0),
     warehouse_qty: numberOr('addItemWarehouseQty', 0),
     reorder_level: numberOr('addItemReorder', 10),
@@ -275,6 +280,7 @@ $('addItemSubmitBtn').addEventListener('click', async () => {
     return setStatus('addItemStatus', 'Fill in the name, category, item code, and a price above 0.', 'err');
   }
   if (!(payload.store_qty >= 0) || !(payload.warehouse_qty >= 0)) return setStatus('addItemStatus', 'Counts can’t be below 0.', 'err');
+  if (payload.cost_price !== null && !(payload.cost_price >= 0)) return setStatus('addItemStatus', 'The cost price can’t be below 0.', 'err');
 
   try {
     await withServerAuth(() => createProduct(payload));

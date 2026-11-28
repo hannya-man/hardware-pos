@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#18191C">
+<meta name="theme-color" content="#14171C">
 <title>RRC Merchandise POS</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <!-- Installable as an app: Android's "Install app", iPhone's "Add to Home Screen" -->
@@ -252,11 +252,17 @@
 
       <!-- Sales (order history) -->
       <section id="viewSales" class="view stack" hidden>
-        <div class="page-toolbar">
+        <div class="page-toolbar report-bar">
           <div class="segmented" id="salesPeriod">
             <button type="button" data-period="today" class="active">Today</button>
             <button type="button" data-period="week">This week</button>
             <button type="button" data-period="month">This month</button>
+            <button type="button" data-period="dates">Dates</button>
+          </div>
+          <div class="date-range" id="salesDates" hidden>
+            <input type="date" id="salesFrom" class="input input-sm" aria-label="First day">
+            <span class="muted">to</span>
+            <input type="date" id="salesTo" class="input input-sm" aria-label="Last day">
           </div>
         </div>
         <div class="stat-row stat-row-4">
@@ -267,12 +273,26 @@
         </div>
         <div class="card">
           <div class="card-head"><h2>Sales</h2><span class="muted">Tap a sale to see it. A void needs two owners to agree.</span></div>
+          <div class="toolbar">
+            <div class="search"><span data-icon="search" class="icon-lead"></span><input id="salesSearch" class="input" type="search" placeholder="Search item, amount or Ref no." autocomplete="off" aria-label="Search sales"></div>
+            <select id="salesStaff" class="input input-auto" aria-label="Staff"><option value="">All staff</option></select>
+            <select id="salesPayment" class="input input-auto" aria-label="Payment">
+              <option value="">All payments</option>
+              <option value="cash">Cash</option>
+              <option value="gcash">GCash / PayMaya</option>
+              <option value="credit">Credit</option>
+              <option value="bank">Bank transfer</option>
+              <option value="card">Card</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
           <div class="table-wrap">
             <table class="table table-anim" id="salesTable">
               <thead><tr><th>Time</th><th>Items</th><th>Payment</th><th>Staff</th><th class="num">Total</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
+          <p class="muted table-note" id="salesSearchNote" hidden></p>
           <div class="table-more" hidden><button type="button" class="btn btn-sm" id="salesMoreBtn">Show more</button></div>
         </div>
       </section>
@@ -285,6 +305,12 @@
             <button type="button" data-period="week" class="active">Week</button>
             <button type="button" data-period="month">Month</button>
             <button type="button" data-period="year">Year</button>
+            <button type="button" data-period="range">Dates</button>
+          </div>
+          <div class="date-range" id="reportDates" hidden>
+            <input type="date" id="reportFrom" class="input input-sm" aria-label="First day">
+            <span class="muted">to</span>
+            <input type="date" id="reportTo" class="input input-sm" aria-label="Last day">
           </div>
           <div class="report-nav">
             <button type="button" class="icon-btn" id="reportPrev" aria-label="Previous week" title="Previous week"><span data-icon="prev"></span></button>
@@ -292,13 +318,16 @@
             <button type="button" class="icon-btn" id="reportNext" aria-label="Next week" title="Next week" disabled><span data-icon="next"></span></button>
           </div>
           <select id="reportStaffPick" class="input input-sm input-auto report-staff" aria-label="Whose sales"><option value="">Everyone</option></select>
+          <button type="button" class="btn btn-sm" id="reportPrintBtn" aria-label="Print" disabled><span data-icon="print"></span><span class="btn-label">Print</span></button>
           <button type="button" class="btn btn-sm" id="reportDownloadBtn" aria-label="Download" disabled><span data-icon="download"></span><span class="btn-label">Download</span></button>
         </div>
         <p class="note note-warn report-error" id="reportError" hidden><span id="reportErrorText"></span><button type="button" class="btn btn-sm" id="reportRetryBtn">Try again</button></p>
         <div class="stack report-body" id="reportBody">
+          <div class="report-print-head" aria-hidden="true"><strong>RRC Merchandise · Sales report</strong><span id="reportPrintRange"></span></div>
           <p class="note report-who" id="reportWho" hidden><span>Only the sales made by <strong id="reportWhoName"></strong></span><button type="button" class="list-link" id="reportWhoAll">Show everyone</button></p>
           <div class="kpi-grid">
             <div class="card kpi"><span class="kpi-label">Total sales</span><span class="kpi-value" id="reportTotal">—</span><span class="kpi-sub" id="reportTotalSub"></span></div>
+            <div class="card kpi"><span class="kpi-label">Profit</span><span class="kpi-value" id="reportProfit">—</span><span class="kpi-sub" id="reportProfitSub"></span></div>
             <div class="card kpi"><span class="kpi-label">Number of sales</span><span class="kpi-value" id="reportCount">—</span><span class="kpi-sub" id="reportCountSub"></span></div>
             <div class="card kpi"><span class="kpi-label">Average sale</span><span class="kpi-value" id="reportAverage">—</span><span class="kpi-sub" id="reportAverageSub"></span></div>
             <div class="card kpi"><span class="kpi-label">Credit collected</span><span class="kpi-value" id="reportCollected">—</span><span class="kpi-sub" id="reportCollectedSub"></span></div>
@@ -334,6 +363,7 @@
                 <select id="reportSkuSort" class="input input-sm input-auto" aria-label="Sort by">
                   <option value="amount">Most revenue</option>
                   <option value="quantity">Most units sold</option>
+                  <option value="profit">Most profit</option>
                   <option value="price">Highest average price</option>
                   <option value="sales">In the most sales</option>
                   <option value="name">Item name, A to Z</option>
@@ -349,6 +379,7 @@
                   <th class="num" data-sort="quantity"><button type="button" class="th-sort">Units sold</button></th>
                   <th class="num" data-sort="amount"><button type="button" class="th-sort">Revenue</button></th>
                   <th class="num no-arrow" data-sort="amount"><button type="button" class="th-sort">Share</button></th>
+                  <th class="num" data-sort="profit"><button type="button" class="th-sort">Profit</button></th>
                   <th class="num" data-sort="price"><button type="button" class="th-sort">Avg. price</button></th>
                   <th class="num" data-sort="sales"><button type="button" class="th-sort">Sales</button></th>
                 </tr></thead>
@@ -603,6 +634,7 @@
     <div id="saleLines" class="summary-lines"></div>
     <div class="summary-total"><span>Total</span><strong id="saleTotal"></strong></div>
     <div class="modal-actions">
+      <button type="button" id="salePrintBtn" class="btn"><span data-icon="print"></span>Print the slip again</button>
       <button type="button" id="saleVoidBtn" class="btn btn-danger-soft">Void this sale</button>
       <button type="button" id="saleVoidRequestBtn" class="btn" hidden>See the void request</button>
     </div>
@@ -783,7 +815,10 @@
       <div class="field"><label for="addItemStoreQty">How many in the store</label><input id="addItemStoreQty" class="input" type="number" min="0" step="0.001" value="0"></div>
       <div class="field"><label for="addItemWarehouseQty">How many in the warehouse</label><input id="addItemWarehouseQty" class="input" type="number" min="0" step="0.001" value="0"></div>
     </div>
-    <div class="field"><label for="addItemReorder">Warn me when stock is down to</label><input id="addItemReorder" class="input" type="number" min="0" step="1" value="10"></div>
+    <div class="field-row">
+      <div class="field"><label for="addItemCost">Cost price (optional)</label><input id="addItemCost" class="input" type="number" min="0" step="0.01" placeholder="What the store pays"><span class="muted">Only owners see it. It gives the profit on the Sales report.</span></div>
+      <div class="field"><label for="addItemReorder">Warn me when stock is down to</label><input id="addItemReorder" class="input" type="number" min="0" step="1" value="10"></div>
+    </div>
     <p id="addItemStatus" class="form-status"></p>
     <div class="modal-actions">
       <button type="button" class="btn" data-close>Cancel</button>
@@ -805,7 +840,10 @@
       <div class="field"><label for="editItemStoreQty">How many in the store</label><input id="editItemStoreQty" class="input" type="number" min="0" step="0.001" data-autofocus></div>
       <div class="field"><label for="editItemWarehouseQty">How many in the warehouse</label><input id="editItemWarehouseQty" class="input" type="number" min="0" step="0.001"></div>
     </div>
-    <div class="field"><label for="editItemReorder">Warn me when stock is down to</label><input id="editItemReorder" class="input" type="number" min="0" step="1"></div>
+    <div class="field-row">
+      <div class="field"><label for="editItemCost">Cost price (optional)</label><input id="editItemCost" class="input" type="number" min="0" step="0.01" placeholder="What the store pays"><span class="muted">Only owners see it. It gives the profit on the Sales report.</span></div>
+      <div class="field"><label for="editItemReorder">Warn me when stock is down to</label><input id="editItemReorder" class="input" type="number" min="0" step="1"></div>
+    </div>
     <p id="editItemStatus" class="form-status"></p>
     <div class="modal-actions modal-actions-spread">
       <button type="button" id="editItemArchiveBtn" class="btn btn-danger-soft">Archive item</button>

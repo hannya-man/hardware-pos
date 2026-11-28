@@ -232,7 +232,7 @@ export async function completeSale({ cashier_id, shift_id, cart, payment }) {
   const items = cart.map((line) => ({
     id: crypto.randomUUID(), sale_id, product_id: line.product_id,
     sku_snapshot: line.sku_snapshot, name_snapshot: line.name_snapshot,
-    unit_price_snapshot: line.unit_price_snapshot, quantity: line.quantity,
+    unit_price_snapshot: line.unit_price_snapshot, unit_snapshot: line.unit_snapshot, quantity: line.quantity,
     line_discount: line.line_discount ?? 0, line_total: line.line_total,
     voided_at: null, voided_by: null,
   }));
@@ -421,7 +421,7 @@ export const fetchMaterialRequests = (params) => rpc('pos_material_requests', fi
 export const fulfillMaterialRequest = (id) => rpc('pos_material_request_fulfill', { id });
 
 export const fetchSales = (params) => rpc('pos_sales', filters(params));
-export const fetchSalesReport = (period, offset = 0, cashierId = null) => rpc('pos_sales_report', filters({ period, offset, cashier_id: cashierId }));
+export const fetchSalesReport = (period, offset = 0, cashierId = null, range = null) => rpc('pos_sales_report', filters({ period, offset, cashier_id: cashierId, from: range?.from, to: range?.to }));
 export const fetchShifts = (params) => rpc('pos_shifts', filters(params));
 export const fetchShift = (id) => rpc('pos_shift', { id });
 export const submitReturn = (payload) => rpc('pos_return_create', payload);

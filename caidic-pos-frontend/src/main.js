@@ -142,7 +142,8 @@ const NOT_CONNECTED = "This till isn't connected to the server, so sales are kep
 let notConnectedAt = 0;
 
 // Sync notices every 15 seconds: said then at most every 10 minutes.
-function tillNotConnected({ fromSync = false } = {}) {
+async function tillNotConnected({ fromSync = false } = {}) {
+  if (!(await db.users.count())) return; // a new till: its sign-in screen already says an owner sets it up
   if (fromSync && Date.now() - notConnectedAt < 10 * 60_000) return;
   notConnectedAt = Date.now();
   toast(NOT_CONNECTED, 'error');
@@ -558,8 +559,8 @@ async function syncNow() {
     if (await forceFullSync()) {
       const [items, staff] = await Promise.all([db.products.count(), db.users.count()]);
       toast(`Synced. This device has ${items} items and ${staff} staff accounts.`);
-    } else if (await db.users.count()) { // a till not set up yet shows the owners instead
-      tillNotConnected();
+    } else {
+      await tillNotConnected();
     }
 
     if (session.user) await SCREENS.find((s) => s.key === activeView)?.render();

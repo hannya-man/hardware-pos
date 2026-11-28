@@ -136,6 +136,9 @@ try {
   // signs in on it once, online, which sets it up. No key is typed.
   await waitFor('the owners, to set up the till', () => $('staffGrid').querySelectorAll('.staff-card').length === 2
     && $('loginHint').textContent.includes('set up this till'));
+  await appSync.pullCatalog().catch(() => {}); // what the background sync does at start, with no key
+  await sleep(100);
+  check("a new till isn't called disconnected (it was never connected)", !toasts().includes("isn't connected"), toasts());
   await signIn('Rosa Cruz', '111112');
   await waitFor('a wrong password refused by the server', () => $('loginError').textContent.includes("isn't right"));
   for (const digit of '111111') $('keypad').querySelector(`[data-key="${digit}"]`).click();
@@ -321,7 +324,7 @@ try {
   $('themeBtn').click();
   check('...and switches to light, remembered on this device', doc.documentElement.dataset.theme === 'light' && $('themeBtn').getAttribute('aria-checked') === 'false'
     && $('loginThemeBtn').getAttribute('aria-checked') === 'false' && window.localStorage.getItem('rrc-theme') === 'light'
-    && doc.querySelector('meta[name="theme-color"]').content === '#F5F4F2');
+    && doc.querySelector('meta[name="theme-color"]').content === '#F3F5F8');
   $('loginThemeBtn').click();
   check("...and back to dark from the sign-in screen's button", doc.documentElement.dataset.theme === 'dark' && $('themeBtn').getAttribute('aria-checked') === 'true'
     && window.localStorage.getItem('rrc-theme') === 'dark');
@@ -353,6 +356,20 @@ try {
   again.querySelector('[data-close]').click();
   await waitFor('cancelled: back to the category that was chosen', () => !again.isConnected && $('addItemCategory').selectedOptions[0]?.textContent === 'Paints');
   $('addItemOverlay').querySelector('[data-close]').click();
+  // Bundles by the dozen; and an item's cost price (owners only), for the profit on the Sales report
+  const unitChoices = [...$('addItemUnit').options].map((o) => o.value);
+  check('items can be sold by the dozen, half dozen or quarter dozen, or a bundle', ['dozen', 'half dozen', 'quarter dozen', 'bundle'].every((u) => unitChoices.includes(u)), unitChoices);
+  type($('stockSearch'), 'adh-001');
+  rows('stockTable')[0].querySelector('[data-action="edit"]').click();
+  await waitFor('Edit item', () => !$('editItemOverlay').hidden);
+  check('Edit item: no cost price yet', $('editItemCost').value === '', $('editItemCost').value);
+  const adh = await one(`select id, unit_price::float p from public.products where sku = 'ADH-001'`);
+  type($('editItemCost'), String(adh.p / 2));
+  $('editItemSubmitBtn').click();
+  await waitFor('the cost price saved on the server', async () => Number((await one(`select cost_price from public.products where id = $1`, [adh.id])).cost_price) === adh.p / 2);
+  await waitFor('the dialog closed', () => $('editItemOverlay').hidden);
+  check("...and never in this till's own copy", !('cost_price' in ((await appDb.db.products.get(adh.id)) ?? { cost_price: 'missing' })));
+  type($('stockSearch'), '');
   await openScreen('staff');
   await waitFor('staff rows', () => rows('usersTable').length === 3);
   check('new passwords are typed hidden', $('usrPin').type === 'password' && $('editStaffPin').type === 'password');
@@ -426,6 +443,38 @@ try {
   check('"Show more" says how many are left', $('salesMoreBtn').textContent.includes('22 left'), $('salesMoreBtn').textContent);
   $('salesMoreBtn').click();
   await waitFor('all 122 sales', () => rows('salesTable').length === 122 && $('salesMoreBtn').parentElement.hidden);
+  // Each item with the unit it was sold by; found by its Ref no.; by payment, staff, or chosen dates
+  const firstSale = rows('salesTable')[0];
+  check('sales: each item with the unit it was sold by', /× 1 [a-z]/.test(firstSale.children[1].textContent), firstSale.children[1].textContent);
+  type($('salesSearch'), firstSale.dataset.id.slice(0, 8).toUpperCase());
+  check('sales: found by the Ref no. on the slip', rows('salesTable').length === 1 && rows('salesTable')[0].dataset.id === firstSale.dataset.id, rows('salesTable').length);
+  type($('salesSearch'), 'zzzz');
+  check('...or none, saying so', rows('salesTable').length === 0 && $('salesTable').textContent.includes('No sale here matches'), $('salesTable').textContent);
+  type($('salesSearch'), '');
+  const todayFrom = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+  const credits = (await one(`select count(*)::int n from public.sales where payment_method = 'credit' and client_created_at >= $1`, [todayFrom])).n;
+  type($('salesPayment'), 'credit');
+  await waitFor('only credit sales', () => $('salesTable').textContent !== 'Loading…' && rows('salesTable').length === Math.min(100, credits)
+    && rows('salesTable').every((r) => r.children[2].textContent.startsWith('Credit')));
+  type($('salesPayment'), '');
+  await waitFor('the staff list', () => $('salesStaff').options.length > 2);
+  type($('salesStaff'), anaId);
+  await waitFor("only Ana's sales", () => $('salesTable').textContent !== 'Loading…' && rows('salesTable').length > 0
+    && rows('salesTable').every((r) => r.children[3].textContent === 'Ana Reyes'));
+  type($('salesStaff'), '');
+  $('salesPeriod').querySelector('[data-period="dates"]').click();
+  await waitFor('chosen dates: today to today', () => !$('salesDates').hidden && $('salesFrom').value && $('salesFrom').value === $('salesTo').value
+    && rows('salesTable').length === 100 && $('salesMoreBtn').textContent.includes('22 left'));
+  // A copy of a sale's slip, marked as one
+  rows('salesTable')[0].click();
+  await waitFor('the sale', () => !$('saleOverlay').hidden);
+  $('salePrintBtn').click();
+  check("sales: a sale's slip printed again, as a copy with its units", doc.body.dataset.print === 'slipPrintArea' && $('slipDoc').textContent === 'Stock-out slip (copy)'
+    && /^1 [a-z]/.test($('slipLines').querySelector('.slip-qty').textContent.trim()), $('slipLines').textContent.replace(/\s+/g, ' '));
+  window.dispatchEvent(new window.Event('afterprint'));
+  $('saleOverlay').querySelector('[data-close]').click();
+  $('salesPeriod').querySelector('[data-period="today"]').click();
+  await waitFor('today again', () => $('salesDates').hidden && rows('salesTable').length === 100);
 
   // A void: this owner asks, the other approves at this screen.
   const cashSale = rows('salesTable').find((r) => r.textContent.includes('Cash'));
@@ -513,6 +562,36 @@ try {
   const reportCsv = await downloads.at(-1).text();
   check('sales report: downloaded with revenue by SKU, formulas defused', reportCsv.startsWith('"Sales report","This month: ')
     && reportCsv.includes('"SKU","Item","Units sold","Unit","Revenue"') && reportCsv.includes('"\'=HYPERLINK(') && !reportCsv.includes('"=HYPERLINK('), reportCsv.slice(0, 300));
+  // Profit: only the item with a cost price counts
+  const profit = await one(`select coalesce(sum(i.line_total - i.quantity * coalesce(i.cost_snapshot, p.cost_price)), 0)::float as amount
+    from public.sale_items i join public.sales s on s.id = i.sale_id join public.products p on p.id = i.product_id
+    where s.status = 'completed' and p.cost_price is not null and s.${since('month')}`);
+  check('sales report: the profit on items with a cost price, with its margin', profit.amount > 0 && $('reportProfit').textContent === pesoText(profit.amount)
+    && /% margin on the/.test($('reportProfitSub').textContent), [$('reportProfit').textContent, $('reportProfitSub').textContent, profit]);
+  const noCost = skuRows().filter((tr) => tr.children[5].textContent === '—').length;
+  type($('reportSkuSearch'), 'adh-001');
+  check('...beside that item in Revenue by item; the rest have none', skuRows()[0]?.children[5].textContent.includes('margin') && noCost > 0,
+    [skuRows()[0]?.textContent, noCost]);
+  type($('reportSkuSearch'), '');
+  check('...and in the download', reportCsv.includes('"Profit","Margin"') && reportCsv.includes('"Profit (items with a cost price)","'), reportCsv.slice(0, 600));
+  // From one chosen day to another: today, in the store's time zone
+  const storeToday = (await one(`select to_char(now() at time zone 'Asia/Manila', 'YYYY-MM-DD') d`)).d;
+  const today = await one(`select coalesce(sum(total_amount), 0)::float as amount from public.sales where status = 'completed' and ${since('day')}`);
+  $('reportPeriod').querySelector('[data-period="range"]').click();
+  await reportOf('Chosen dates');
+  type($('reportFrom'), storeToday);
+  type($('reportTo'), storeToday);
+  await waitFor("today's sales, by the hour", () => !$('reportBody').classList.contains('is-loading') && $('reportTotal').textContent === pesoText(today.amount)
+    && $('reportSeriesTitle').textContent === 'Sales by hour');
+  check('sales report: chosen dates replace the arrows', !$('reportDates').hidden && $('reportPrev').hidden && $('reportNext').hidden
+    && $('reportTotalSub').textContent.includes('the day before'), $('reportTotalSub').textContent);
+  // Printed on its own, every item listed, under a heading
+  $('reportPrintBtn').click();
+  check('sales report: printed on its own, under a heading', doc.body.dataset.print === 'report'
+    && $('reportPrintRange').textContent.startsWith(`Chosen dates: `) && $('reportPrintRange').textContent.includes('Everyone'), $('reportPrintRange').textContent);
+  window.dispatchEvent(new window.Event('afterprint'));
+  $('reportPeriod').querySelector('[data-period="month"]').click();
+  await reportOf('This month');
   $('reportPrev').click();
   await reportOf('Last month');
   check('sales report: last month, before any sales, is empty', $('reportTotal').textContent === '₱0.00' && !$('reportNext').disabled

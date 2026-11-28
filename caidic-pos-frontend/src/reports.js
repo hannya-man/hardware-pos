@@ -3,22 +3,24 @@
 // one person (what they sold). Totals against the period before, sales over
 // time beside the period before, the best sellers, how customers paid,
 // sales by category and by staff (with each person's top items), revenue by
-// item and SKU, and the busiest days and hours. The server adds it all up
+// item and SKU (with the profit, for items with a cost price), and the
+// busiest days and hours; or from one chosen day to another. The server adds it all up
 // (pos_sales_report); charts.js draws the graphs.
 
 import { fetchSalesReport, flushOutbox } from './sync-worker.js';
 import { withServerAuth } from './session.js';
 import { searchMatcher } from './input-handler.js';
-import { $, esc, peso, qty, countTo, downloadCsv } from './ui.js';
-import { PERIODS, rangeName, emptyText, count, sales, share, localDate, fmt, salesTrend, donut, heatmap, barList } from './charts.js';
+import { $, esc, peso, qty, countTo, downloadCsv, printOnly, fmtDateTime } from './ui.js';
+import { PERIODS, rangeName, emptyText, count, sales, share, localDate, fmt, look, salesTrend, donut, heatmap, barList } from './charts.js';
 
 const PAY_LABELS = { cash: 'Cash', gcash: 'GCash / PayMaya', bank: 'Bank transfer', credit: 'Credit (utang)', card: 'Card', other: 'Other' };
 const ROLE_NAMES = { owner: 'Owner', cashier: 'Cashier' };
 const TOP = 10; // best sellers shown before "Show all"
 const SKU_ROWS = 25; // revenue by item: rows shown before "Show all"
 
-let period = 'week';
+let period = 'week'; // or 'range': from one chosen day to another
 let offset = 0; // 0 is the current period, 1 the one before, ...
+const range = { from: '', to: '' };
 let cashierId = ''; // one person's sales only, or everyone's
 let itemsBy = 'amount';
 let allItems = false;
@@ -30,7 +32,7 @@ let loading = 0;
 function rangeDates(r) {
   const a = localDate(r.first_day);
   const b = localDate(r.last_day);
-  if (r.period === 'day') return fmt(a, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  if (r.period === 'day' || r.first_day === r.last_day) return fmt(a, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   if (r.period === 'month') return fmt(a, { month: 'long', year: 'numeric' });
   if (r.period === 'year') return String(a.getUTCFullYear());
   if (a.getUTCFullYear() !== b.getUTCFullYear()) {
@@ -48,11 +50,12 @@ export async function renderReports() {
 async function load({ flush = false } = {}) {
   const mine = ++loading;
   $('reportRangeDates').textContent = 'Loading…';
-  $('reportDownloadBtn').disabled = true;
+  $('reportDownloadBtn').disabled = $('reportPrintBtn').disabled = true;
   $('reportBody').classList.add('is-loading'); // the last report stays, faded, until the next one is in
   try {
     if (flush) await flushOutbox().catch(() => {}); // include sales made on this device moments ago
-    const data = await withServerAuth(() => fetchSalesReport(period, offset, cashierId));
+    if (period === 'range' && (!range.from || !range.to)) throw new Error('Pick the first and the last day.');
+    const data = await withServerAuth(() => fetchSalesReport(period, offset, cashierId, period === 'range' ? range : null));
     if (mine !== loading) return; // another choice was made meanwhile
     report = data;
     $('reportError').hidden = true;
@@ -83,6 +86,11 @@ function drawControls() {
     $(id).title = `${word} ${unit}`;
   }
   $('reportNext').disabled = offset === 0;
+  const dates = period === 'range';
+  $('reportDates').hidden = !dates;
+  $('reportPrev').hidden = $('reportNext').hidden = dates; // the dates themselves pick the period
+  $('reportFrom').value = range.from;
+  $('reportTo').value = range.to;
   $('reportRangeName').textContent = rangeName(period, offset);
   $('reportStaffPick').value = cashierId;
 }
@@ -105,6 +113,7 @@ $('reportPeriod').addEventListener('click', (e) => {
   if (!btn || btn.dataset.period === period) return;
   period = btn.dataset.period;
   offset = 0;
+  if (period === 'range' && !range.from) range.from = range.to = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
   allItems = false;
   skus.all = false;
   go();
@@ -118,6 +127,16 @@ $('reportNext').addEventListener('click', () => {
   offset -= 1;
   go();
 });
+for (const [id, key] of [['reportFrom', 'from'], ['reportTo', 'to']]) {
+  $(id).addEventListener('change', () => {
+    if (!$(id).value) return;
+    range[key] = $(id).value;
+    if (range.from > range.to) range[key === 'from' ? 'to' : 'from'] = range[key]; // one day, not a backwards range
+    allItems = false;
+    skus.all = false;
+    go();
+  });
+}
 $('reportRetryBtn').addEventListener('click', go);
 $('reportStaffPick').addEventListener('change', () => pickPerson($('reportStaffPick').value));
 $('reportWhoAll').addEventListener('click', () => pickPerson(''));
@@ -130,11 +149,18 @@ $('reportStaff').addEventListener('click', (e) => {
 // Drawing
 // ---------------------------------------------------------------------------
 
+// What a period is compared with: last week by this time, the month before, the 10 days before.
+function beforeName(r) {
+  const p = PERIODS[r.period];
+  if (r.period === 'range') return r.days === 1 ? 'the day before' : `the ${count(r.days)} days before`;
+  return r.offset === 0 ? `${p.last.toLowerCase()} by this time` : `the ${p.unit} before`;
+}
+const cap = (text) => text.replace(/^./, (c) => c.toUpperCase());
+
 // "+12% vs last week by this time": green going up, red going down, and
 // always with its sign, so the colour isn't the only cue.
 function compared(now, before) {
-  const p = PERIODS[report.period];
-  const against = report.offset === 0 ? `${p.last.toLowerCase()} by this time` : `the ${p.unit} before`;
+  const against = beforeName(report);
   if (!before) return now ? `No sales ${against}` : '';
   const pct = Math.round(((now - before) / before) * 100);
   if (!pct) return `About the same as ${against}`;
@@ -159,7 +185,7 @@ function draw() {
   const beforeN = Number(t.previous_count);
 
   $('reportRangeDates').textContent = rangeDates(r);
-  $('reportDownloadBtn').disabled = false;
+  $('reportDownloadBtn').disabled = $('reportPrintBtn').disabled = false;
   drawPeople();
 
   countTo($('reportTotal'), amount);
@@ -173,6 +199,7 @@ function draw() {
     $('reportAverage').dataset.value = 0;
   }
   $('reportAverageSub').innerHTML = n ? compared(amount / n, beforeN ? before / beforeN : 0) : '';
+  drawProfit();
   countTo($('reportCollected'), t.credit_collected);
   $('reportCollectedSub').textContent = Number(t.credit_given) ? `${peso(t.credit_given)} new credit (utang)` : 'No new credit (utang)';
 
@@ -195,8 +222,23 @@ function draw() {
   drawHeat();
 }
 
+// Profit: what the items with a cost price sold for, less what they cost.
+const margin = (profit, sold) => `${Math.round((Number(profit) / Number(sold)) * 100)}%`;
+function drawProfit() {
+  const t = report.totals;
+  const costed = Number(t.costed_amount);
+  if (!costed) {
+    $('reportProfit').textContent = '—';
+    $('reportProfit').dataset.value = 0;
+    $('reportProfitSub').textContent = 'Add cost prices on the Stock screen to see it.';
+    return;
+  }
+  countTo($('reportProfit'), t.profit);
+  $('reportProfitSub').textContent = `${margin(t.profit, costed)} margin${costed < Number(t.amount) - 0.005 ? ` on the ${share(costed, t.amount)} of sales with a cost price` : ''}`;
+}
+
 function drawSeries() {
-  $('reportSeriesTitle').textContent = PERIODS[report.period].chart;
+  $('reportSeriesTitle').textContent = PERIODS[look(report)].chart;
   salesTrend($('reportSeries'), report, { table: asTable.series });
   $('reportSeriesTable').textContent = asTable.series ? 'Show as chart' : 'Show as table';
 }
@@ -219,13 +261,13 @@ function drawStaff() {
 // Which days and hours are busiest. Not for a single day, whose sales over
 // time are by the hour already.
 function drawHeat() {
-  $('reportHoursCard').hidden = report.period === 'day' || !report.heat.length;
+  $('reportHoursCard').hidden = look(report) === 'day' || !report.heat.length;
   if ($('reportHoursCard').hidden) return;
   heatmap($('reportHours'), report, { table: asTable.heat });
   $('reportHoursTable').textContent = asTable.heat ? 'Show as chart' : 'Show as table';
   $('reportHoursNote').textContent = report.period === 'week'
     ? 'How many sales were made in each hour of each day.'
-    : `How many sales were made in each hour, all the Mondays (and so on) of the ${PERIODS[report.period].unit} together.`;
+    : `How many sales were made in each hour, all the Mondays (and so on) of ${report.period === 'range' ? 'these dates' : `the ${PERIODS[report.period].unit}`} together.`;
 }
 
 function drawItems() {
@@ -256,6 +298,7 @@ const SKU_SORT = {
   quantity: (x) => Number(x.quantity),
   amount: (x) => Number(x.amount),
   price: (x) => Number(x.amount) / (Number(x.quantity) || 1),
+  profit: (x) => (x.profit == null ? -Infinity : Number(x.profit)),
   sales: (x) => Number(x.sales),
 };
 
@@ -268,7 +311,7 @@ function drawSkus() {
     .filter((x) => isMatch(`${x.sku ?? ''} ${x.name}`))
     .sort((a, b) => {
       const [va, vb] = [key(a), key(b)];
-      const order = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+      const order = typeof va === 'string' ? va.localeCompare(vb) : va === vb ? 0 : va - vb; // two items without a cost: equal
       return (skus.desc ? -order : order) || Number(b.amount) - Number(a.amount);
     });
   const shown = skus.all ? rows : rows.slice(0, SKU_ROWS);
@@ -281,10 +324,12 @@ function drawSkus() {
         <td class="num">${esc(qty(x.quantity))}${x.unit ? ` <span class="cell-unit">${esc(x.unit)}</span>` : ''}</td>
         <td class="num sku-amount">${esc(peso(x.amount))}</td>
         <td class="num"><span class="share-cell"><span class="share-bar"><i></i></span>${esc(share(x.amount, total))}</span></td>
+        <td class="num">${x.profit == null ? '<span class="muted" title="No cost price">—</span>'
+          : `${esc(peso(x.profit))}<span class="cell-sub">${esc(margin(x.profit, x.costed_amount))} margin</span>`}</td>
         <td class="num">${esc(peso(Number(x.amount) / (Number(x.quantity) || 1)))}</td>
         <td class="num">${esc(count(x.sales))}</td>
       </tr>`).join('')
-    : `<tr class="empty-row"><td colspan="7">${esc(words ? `No item or SKU matches “${skus.search.trim()}”.` : emptyText(report))}</td></tr>`;
+    : `<tr class="empty-row"><td colspan="8">${esc(words ? `No item or SKU matches “${skus.search.trim()}”.` : emptyText(report))}</td></tr>`;
   $('reportSkuTable').querySelectorAll('.share-bar i').forEach((bar, i) => { bar.style.width = `${top ? (Number(shown[i].amount) / top) * 100 : 0}%`; });
   $('reportSkuTable').querySelectorAll('th[data-sort]').forEach((th) => {
     th.setAttribute('aria-sort', th.dataset.sort === skus.sort ? (skus.desc ? 'descending' : 'ascending') : 'none');
@@ -340,6 +385,19 @@ $('reportHoursTable').addEventListener('click', () => {
   if (report) drawHeat();
 });
 
+// Print: the report on paper (or as a PDF), without the buttons, under a heading.
+$('reportPrintBtn').addEventListener('click', () => {
+  if (!report) return;
+  const r = report;
+  $('reportPrintRange').textContent = [`${rangeName(r.period, r.offset)}: ${rangeDates(r)}`,
+    r.cashier ? `Sales by ${r.cashier.full_name}` : 'Everyone', `Printed ${fmtDateTime(new Date())}`].join(' · ');
+  const shown = { ...skus };
+  Object.assign(skus, { search: '', all: true }); // on paper, every item (the search box isn't printed)
+  drawSkus();
+  window.addEventListener('afterprint', () => { Object.assign(skus, shown); if (report) drawSkus(); }, { once: true });
+  printOnly('report');
+});
+
 // ---------------------------------------------------------------------------
 // Download: the whole report as a spreadsheet file
 // ---------------------------------------------------------------------------
@@ -348,9 +406,8 @@ $('reportDownloadBtn').addEventListener('click', () => {
   if (!report) return;
   const r = report;
   const t = r.totals;
-  const p = PERIODS[r.period];
   const money = (n) => Number(n || 0).toFixed(2);
-  const when = { day: (s) => s.slice(11, 16), week: (s) => s.slice(0, 10), month: (s) => s.slice(0, 10), year: (s) => s.slice(0, 7) }[r.period];
+  const when = { day: (s) => s.slice(11, 16), year: (s) => s.slice(0, 7) }[look(r)] ?? ((s) => s.slice(0, 10));
   const who = r.cashier ? r.cashier.full_name : 'Everyone';
   const slug = r.cashier ? `-${r.cashier.full_name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : '';
   downloadCsv(`sales-report-${r.period}-${r.first_day}${slug}.csv`, [
@@ -360,16 +417,18 @@ $('reportDownloadBtn').addEventListener('click', () => {
     ['Total sales', money(t.amount)],
     ['Number of sales', t.count],
     ['Average sale', Number(t.count) ? money(t.amount / t.count) : ''],
-    [r.offset === 0 ? `${p.last}, by this time` : `The ${p.unit} before`, money(t.previous_amount), sales(t.previous_count)],
+    ['Profit (items with a cost price)', Number(t.costed_amount) ? money(t.profit) : '', Number(t.costed_amount) ? margin(t.profit, t.costed_amount) : ''],
+    [cap(beforeName(r)), money(t.previous_amount), sales(t.previous_count)],
     ['Credit collected', money(t.credit_collected)],
     ['New credit (utang)', money(t.credit_given)],
     ['Voided, not counted', money(t.voided_amount), sales(t.voided_count)],
     [],
-    [p.chart, 'Amount', 'Sales', `The ${p.unit} before`],
+    [PERIODS[look(r)].chart, 'Amount', 'Sales', cap(beforeName(r))],
     ...r.series.map((b, i) => [when(b.at), money(b.amount), b.count, money(r.previous_series[i]?.amount)]),
     [],
-    ['SKU', 'Item', 'Units sold', 'Unit', 'Revenue', 'Share', 'Average price', 'Sales'],
+    ['SKU', 'Item', 'Units sold', 'Unit', 'Revenue', 'Share', 'Profit', 'Margin', 'Average price', 'Sales'],
     ...r.items.map((x) => [x.sku ?? '', x.name, x.quantity, x.unit ?? '', money(x.amount), share(x.amount, t.amount),
+      x.profit == null ? '' : money(x.profit), x.profit == null ? '' : margin(x.profit, x.costed_amount),
       money(Number(x.amount) / (Number(x.quantity) || 1)), x.sales]),
     [],
     ['How customers paid', 'Amount', 'Sales'],

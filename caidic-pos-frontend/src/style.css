@@ -1,10 +1,12 @@
 /* ==========================================================================
    RRC Merchandise POS
-   Two looks from one set of colour tokens. Dark (the default): charcoal
-   greys rather than black, a soft warm glow from above, surfaces lit along
-   their top edge, white for primary actions and soft white text. Light:
-   warm neutral surfaces and near-black actions. Burnt orange is the one
-   accent, for brand, focus and charts. The Dark mode switch (in the menu and
+   Two looks from one set of colour tokens. Dark (the default): blue-tinted
+   charcoal rather than black, a soft blue glow from above, surfaces lit
+   along their top edge, light blue primary actions and soft white text.
+   Light: cool grey surfaces and deep blue actions. Blue is the one accent,
+   in a few shades (deep for actions and text, mid for focus and charts,
+   pale for soft fills), kept apart from the alert colours: green, amber,
+   red, and a cyan for information. The Dark mode switch (in the menu and
    on the sign-in screen) sets data-theme on <html> (theme.js); printing
    always uses the light colours. System fonts only, so the app renders
    instantly and fully offline.
@@ -13,25 +15,25 @@
 :root {
   color-scheme: light;
 
-  --bg: #F5F4F2;
+  --bg: #F3F5F8;
   --surface: #FFFFFF;
-  --surface-2: #FAF9F8;
-  --surface-3: #F1EFEC;
-  --line: #E8E5E1;
-  --line-strong: #D9D5D0;
-  --line-hover: #CBC6C0;
+  --surface-2: #F8FAFC;
+  --surface-3: #EEF2F6;
+  --line: #E2E7EE;
+  --line-strong: #D2D9E2;
+  --line-hover: #BEC7D3;
 
-  --text: #1A1917;
-  --text-2: #5C5852;
-  --text-3: #8F8A83;
+  --text: #121A2B;
+  --text-2: #4B5567;
+  --text-3: #6A7485;
 
-  --ink: #1A1917;          /* primary buttons, chosen chips, the PIN dots */
-  --ink-hover: #36332F;
+  --ink: #1C4C92;          /* primary buttons, chosen chips, the PIN dots */
+  --ink-hover: #173D75;
   --on-ink: #FFFFFF;
-  --accent: #C2410C;       /* text, icons and focus in the accent */
-  --accent-fill: #C2410C;  /* filled with the accent, white on top */
-  --accent-soft: #FFF3EC;
-  --accent-ring: rgba(194, 65, 12, 0.18);
+  --accent: #225DB0;       /* text, icons and focus in the accent */
+  --accent-fill: #225DB0;  /* filled with the accent, white on top */
+  --accent-soft: #EBF2FC;
+  --accent-ring: rgba(34, 93, 176, 0.2);
 
   --ok: #15803D;
   --ok-soft: #EBF7EF;
@@ -44,48 +46,48 @@
   --bad-line: #F0C4C4;
   --danger: #B91C1C;       /* filled red buttons and messages, white on top */
   --danger-hover: #991B1B;
-  --info: #1D4ED8;
-  --info-soft: #EEF3FF;
+  --info: #0E7490;
+  --info-soft: #E6F4F7;
 
-  --segment: #ECEAE6;      /* the track behind Today / This week / ... */
+  --segment: #E8EDF3;      /* the track behind Today / This week / ... */
   --thumb: #FFFFFF;
-  --row-hover: #FCFBFA;
-  --press: #E8E5E1;
-  --pop: #1A1917;          /* toasts, tooltips, the order bar */
+  --row-hover: #F8FAFD;
+  --press: #E2E7EE;
+  --pop: #15233D;          /* toasts, tooltips, the order bar */
   --pop-text: #FFFFFF;
   --pop-text-2: rgba(255, 255, 255, 0.72);
-  --backdrop: rgba(20, 19, 17, 0.42);
+  --backdrop: rgba(12, 20, 36, 0.45);
   --glow: #FFFFFF;         /* the light falling on the sign-in screen and the page top */
-  --glow-warm: transparent;
+  --glow-tint: transparent;
   --rim: inset 0 0 0 0 transparent;
 
   --radius-sm: 8px;
   --radius: 12px;
   --radius-lg: 16px;
-  --shadow-sm: 0 1px 2px rgba(26, 25, 23, 0.04);
-  --shadow: 0 1px 2px rgba(26, 25, 23, 0.04), 0 6px 20px rgba(26, 25, 23, 0.06);
-  --shadow-lg: 0 24px 64px rgba(26, 25, 23, 0.18);
-  --shadow-thumb: 0 1px 2px rgba(26, 25, 23, 0.1), 0 1px 6px rgba(26, 25, 23, 0.05);
-  --shadow-up: 0 -12px 40px rgba(26, 25, 23, 0.18);
-  --shadow-hero: 0 24px 64px rgba(26, 25, 23, 0.08);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 24px 64px rgba(15, 23, 42, 0.18);
+  --shadow-thumb: 0 1px 2px rgba(15, 23, 42, 0.1), 0 1px 6px rgba(15, 23, 42, 0.05);
+  --shadow-up: 0 -12px 40px rgba(15, 23, 42, 0.18);
+  --shadow-hero: 0 24px 64px rgba(15, 23, 42, 0.08);
 
   /* Charts (checked for colour-blind separation and contrast in both looks) */
-  --series-1: #C2410C;
-  --series-1-hover: #EA580C;
+  --series-1: #225DB0;
+  --series-1-hover: #3473C9;
   --series-wash: 0.16;     /* how strongly the area under a line is tinted */
-  --series-prev: #8F8A83;  /* the period before: context, in grey */
-  --pay-cash: #EB6834;
-  --pay-gcash: #2A78D6;
+  --series-prev: #8A94A3;  /* the period before: context, in grey */
+  --pay-cash: #1C4C92;
+  --pay-gcash: #38A3D9;
   --pay-credit: #1BAF7A;
   --pay-bank: #EDA100;
   --pay-card: #E87BA4;
-  --pay-other: #6250D6;
-  --heat-0: #F1EFEC;
-  --heat-1: #FED7AA;
-  --heat-2: #FB923C;
-  --heat-3: #EA580C;
-  --heat-4: #C2410C;
-  --heat-5: #7C2D12;
+  --pay-other: #7C8798;
+  --heat-0: #EEF2F6;
+  --heat-1: #D6E4F7;
+  --heat-2: #A3C2EC;
+  --heat-3: #5B91D9;
+  --heat-4: #225DB0;
+  --heat-5: #122F5B;
 
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -96,25 +98,25 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --bg: #18191C;
-    --surface: #202125;
-    --surface-2: #25262B;
-    --surface-3: #2D2E33;
-    --line: #313238;
-    --line-strong: #3C3D44;
-    --line-hover: #55565E;
+    --bg: #14171C;
+    --surface: #1B1F26;
+    --surface-2: #20252D;
+    --surface-3: #272D36;
+    --line: #2D333D;
+    --line-strong: #383F4A;
+    --line-hover: #515A67;
 
-    --text: #ECECEF;
-    --text-2: #AEAFB7;
-    --text-3: #93949C;
+    --text: #E8ECF2;
+    --text-2: #A8B0BD;
+    --text-3: #8D96A4;
 
-    --ink: #F2F2F4;
-    --ink-hover: #FFFFFF;
-    --on-ink: #0B0B0D;
-    --accent: #FB8A4E;
-    --accent-fill: #C2410C;
-    --accent-soft: rgba(251, 138, 78, 0.12);
-    --accent-ring: rgba(251, 138, 78, 0.3);
+    --ink: #8DB8F2;
+    --ink-hover: #A9C9F5;
+    --on-ink: #0B1A33;
+    --accent: #7FAEF0;
+    --accent-fill: #2B67C0;
+    --accent-soft: rgba(127, 174, 240, 0.12);
+    --accent-ring: rgba(127, 174, 240, 0.32);
 
     --ok: #4ADE80;
     --ok-soft: rgba(74, 222, 128, 0.1);
@@ -127,19 +129,19 @@
     --bad-line: rgba(248, 113, 113, 0.3);
     --danger: #DC2626;
     --danger-hover: #B91C1C;
-    --info: #60A5FA;
-    --info-soft: rgba(96, 165, 250, 0.1);
+    --info: #5ED0E6;
+    --info-soft: rgba(94, 208, 230, 0.1);
 
-    --segment: #2A2B30;
-    --thumb: #3A3B42;
-    --row-hover: #26272C;
-    --press: #3A3B42;
-    --pop: #2F3036;
+    --segment: #242930;
+    --thumb: #353C47;
+    --row-hover: #222831;
+    --press: #353C47;
+    --pop: #29303B;
     --pop-text: #F4F4F5;
     --pop-text-2: rgba(255, 255, 255, 0.62);
     --backdrop: rgba(0, 0, 0, 0.5);
-    --glow: #26272C;
-    --glow-warm: rgba(234, 88, 12, 0.07);
+    --glow: #222831;
+    --glow-tint: rgba(52, 115, 201, 0.09);
     --rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
@@ -149,22 +151,22 @@
     --shadow-up: 0 -12px 40px rgba(0, 0, 0, 0.55);
     --shadow-hero: 0 40px 120px rgba(0, 0, 0, 0.45);
 
-    --series-1: #E8652A;
-    --series-1-hover: #F27C45;
+    --series-1: #5B9BEF;
+    --series-1-hover: #82B3F4;
     --series-wash: 0.22;
-    --series-prev: #8A8B93;
-    --pay-cash: #D95926;
-    --pay-gcash: #3987E5;
+    --series-prev: #8A93A1;
+    --pay-cash: #3B7DD8;
+    --pay-gcash: #6CC4EE;
     --pay-credit: #199E70;
     --pay-bank: #C98500;
     --pay-card: #D55181;
-    --pay-other: #9085E9;
-    --heat-0: #2A2B30;
-    --heat-1: #6E3014;
-    --heat-2: #9A3412;
-    --heat-3: #D9531A;
-    --heat-4: #F98A4B;
-    --heat-5: #FED7AA;
+    --pay-other: #8A93A1;
+    --heat-0: #262C35;
+    --heat-1: #16294A;
+    --heat-2: #1D4073;
+    --heat-3: #2D62B0;
+    --heat-4: #5B91D9;
+    --heat-5: #B9D1F1;
   }
 }
 
@@ -510,7 +512,7 @@ input.input::-webkit-search-cancel-button {
   display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 24px;
   background:
     radial-gradient(1000px 520px at 50% -10%, var(--glow) 0%, transparent 70%),
-    radial-gradient(900px 420px at 50% 112%, var(--glow-warm) 0%, transparent 70%),
+    radial-gradient(900px 420px at 50% 112%, var(--glow-tint) 0%, transparent 70%),
     var(--bg);
 }
 .login-card {
@@ -611,7 +613,7 @@ input.input::-webkit-search-cancel-button {
 
 .main {
   display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0;
-  background: radial-gradient(1100px 420px at 65% -180px, var(--glow-warm), transparent 70%), var(--bg);
+  background: radial-gradient(1100px 420px at 65% -180px, var(--glow-tint), transparent 70%), var(--bg);
 }
 .topbar {
   display: flex; align-items: center; justify-content: space-between; flex: none; gap: 16px;
@@ -906,6 +908,15 @@ input.input::-webkit-search-cancel-button {
 .report-body { transition: opacity 0.2s; }
 .report-body.is-loading { opacity: 0.5; }
 .report-body > .kpi-grid, .report-body > .note { margin: 0; }
+/* Total sales and profit first and widest, then the other three */
+.report-body > .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.report-body > .kpi-grid > * { grid-column: span 2; }
+.report-body > .kpi-grid > :nth-child(-n + 2) { grid-column: span 3; }
+.report-print-head { display: none; }
+/* From one chosen day to another (the Sales screen and the Sales report) */
+.date-range { display: flex; align-items: center; gap: 8px; }
+.date-range .input { width: 156px; }
+.table-note { margin: 12px 0 0; }
 .report-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
 .dash-trend { margin-bottom: 16px; }
 #dashReportBtn .icon { width: 15px; height: 15px; margin-right: -4px; }
@@ -1052,6 +1063,19 @@ th.no-arrow .th-sort::after { content: none; } /* Share sorts like Revenue; one 
   body[data-print] > * { display: none !important; }
   body[data-print="slipPrintArea"] > #slipPrintArea,
   body[data-print="priceListPrint"] > #priceListPrint { display: block !important; }
+  /* The Sales report (its Print button): the report alone, under a heading */
+  body[data-print="report"] > #appShell { display: block !important; }
+  body[data-print="report"] .shell, body[data-print="report"] .main, body[data-print="report"] .content {
+    display: block; height: auto; overflow: visible; padding: 0; background: none;
+  }
+  body[data-print="report"] .sidebar, body[data-print="report"] .nav-backdrop, body[data-print="report"] .topbar,
+  body[data-print="report"] .report-bar, body[data-print="report"] #reportBody .btn, body[data-print="report"] .card-head .segmented,
+  body[data-print="report"] .sku-tools, body[data-print="report"] .list-link { display: none !important; }
+  body[data-print="report"] .report-print-head {
+    display: flex; justify-content: space-between; gap: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--line-strong); font-size: 12px;
+  }
+  body[data-print="report"] .card { box-shadow: none; break-inside: avoid; }
+  body[data-print="report"] * { animation: none !important; transition: none !important; }
 }
 
 /* ---------- Motion: quick, subtle entrances on every page ---------- */
@@ -1124,6 +1148,9 @@ th.no-arrow .th-sort::after { content: none; } /* Share sorts like Revenue; one 
 @media (max-width: 1200px) {
   .billing { grid-template-columns: minmax(0, 1fr) 340px; }
   .kpi-grid, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-body > .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-body > .kpi-grid > *, .report-body > .kpi-grid > :nth-child(-n + 2) { grid-column: auto; }
+  .report-body > .kpi-grid > :first-child { grid-column: 1 / -1; }
 }
 @media (max-width: 1100px) {
   .report-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1207,16 +1234,18 @@ th.no-arrow .th-sort::after { content: none; } /* Share sorts like Revenue; one 
   #activityTable td:nth-child(4) { display: none; }
   #activityTable .avatar { width: 22px; height: 22px; font-size: 9.5px; }
 
-  #reportSkuTable tr { grid-template-areas: "name amount" "sku share" "units price"; row-gap: 4px; }
+  #reportSkuTable tr { grid-template-areas: "name amount" "sku share" "units profit" "price profit"; row-gap: 4px; }
   #reportSkuTable td:nth-child(1) { grid-area: sku; }
   #reportSkuTable td:nth-child(2) { grid-area: name; }
   #reportSkuTable td:nth-child(3) { grid-area: units; font-size: 13px; color: var(--text-2); text-align: left; }
   #reportSkuTable td:nth-child(3)::before { content: "Units sold "; color: var(--text-3); }
   #reportSkuTable td:nth-child(4) { grid-area: amount; align-self: start; }
   #reportSkuTable td:nth-child(5) { grid-area: share; }
-  #reportSkuTable td:nth-child(6) { grid-area: price; font-size: 13px; color: var(--text-2); }
-  #reportSkuTable td:nth-child(6)::before { content: "Avg. "; color: var(--text-3); }
-  #reportSkuTable td:nth-child(7) { display: none; }
+  #reportSkuTable td:nth-child(6) { grid-area: profit; font-size: 13px; color: var(--text-2); }
+  #reportSkuTable td:nth-child(6)::before { content: "Profit "; color: var(--text-3); }
+  #reportSkuTable td:nth-child(7) { grid-area: price; font-size: 13px; color: var(--text-2); text-align: left; }
+  #reportSkuTable td:nth-child(7)::before { content: "Avg. "; color: var(--text-3); }
+  #reportSkuTable td:nth-child(8) { display: none; }
 
   #creditTable tr { grid-template-areas: "name owes" "phone actions" "last actions"; }
   #creditTable td:nth-child(1) { grid-area: name; }
@@ -1373,7 +1402,9 @@ th.no-arrow .th-sort::after { content: none; } /* Share sorts like Revenue; one 
   .report-nav { flex: 1; justify-content: space-between; min-width: 0; margin: 0; }
   .report-range { flex: 1; min-width: 0; }
   .report-bar .btn-label { display: none; }
-  #reportDownloadBtn { width: 40px; height: 40px; padding: 0; }
+  #reportDownloadBtn, #reportPrintBtn { width: 40px; height: 40px; padding: 0; }
+  .date-range { flex: 1 1 100%; }
+  .date-range .input { flex: 1; width: auto; min-width: 0; }
   .report-grid { gap: 14px; }
   .report-error { flex-wrap: wrap; }
   .report-staff { order: 3; flex: 1 1 100%; width: 100%; }

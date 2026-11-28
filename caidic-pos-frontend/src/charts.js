@@ -6,7 +6,7 @@
 //               tooltip gives both (hover, tap, or the arrow keys)
 //   donut       one total split into parts (how customers paid), its legend
 //               beside it; pointing at a part shows it in the middle
-//   heatmap     day of the week by hour, a deeper orange for more sales
+//   heatmap     day of the week by hour, a deeper blue for more sales
 //   barList     a ranked list with a bar under each row
 //
 // Every value is also readable without the graph (a legend, the lists, or
@@ -26,10 +26,15 @@ export const PERIODS = {
   week: { unit: 'week', now: 'This week', last: 'Last week', chart: 'Sales by day', bucket: 'Day' },
   month: { unit: 'month', now: 'This month', last: 'Last month', chart: 'Sales by day', bucket: 'Day' },
   year: { unit: 'year', now: 'This year', last: 'Last year', chart: 'Sales by month', bucket: 'Month' },
+  range: { unit: 'range', now: 'Chosen dates', last: 'The days before', chart: 'Sales by day', bucket: 'Day' }, // from one day to another
 };
-export const rangeName = (p, n) => (n === 0 ? PERIODS[p].now : n === 1 ? PERIODS[p].last : `${n} ${PERIODS[p].unit}s ago`);
-const previousName = (p, n) => (n === 0 ? PERIODS[p].last : `${n + 1} ${PERIODS[p].unit}s ago`);
-export const emptyText = (r) => (r.offset === 0 ? `No sales ${PERIODS[r.period].now.toLowerCase()} yet.` : `No sales ${rangeName(r.period, r.offset).toLowerCase()}.`);
+// Which period's labels a report's buckets read like: chosen dates come by
+// the hour (one day), the day, or the month (more than about three months).
+export const look = (r) => (r.period === 'range' ? { hour: 'day', month: 'year' }[r.bucket] ?? 'range' : r.period);
+export const rangeName = (p, n) => (p === 'range' ? PERIODS.range.now : n === 0 ? PERIODS[p].now : n === 1 ? PERIODS[p].last : `${n} ${PERIODS[p].unit}s ago`);
+const previousName = (p, n) => (p === 'range' ? PERIODS.range.last : n === 0 ? PERIODS[p].last : `${n + 1} ${PERIODS[p].unit}s ago`);
+export const emptyText = (r) => (r.period === 'range' ? 'No sales on these dates.'
+  : r.offset === 0 ? `No sales ${PERIODS[r.period].now.toLowerCase()} yet.` : `No sales ${rangeName(r.period, r.offset).toLowerCase()}.`);
 
 const compact = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', notation: 'compact', maximumFractionDigits: 1 });
 export const compactPeso = (n) => compact.format(Number(n) || 0);
@@ -47,8 +52,9 @@ export const hourText = (h) => fmt(new Date(Date.UTC(2000, 0, 1, h)), { hour: 'n
 export const hourSpan = (h) => `${hourText(h)} – ${hourText((h + 1) % 24)}`;
 const dayName = (d, opts) => fmt(new Date(Date.UTC(2024, 0, d)), opts); // 1 Jan 2024 was a Monday
 
-const TICK = { week: { weekday: 'short' }, month: { day: 'numeric' }, year: { month: 'short' } };
-const FULL = { week: { weekday: 'short', month: 'short', day: 'numeric' }, month: { weekday: 'short', month: 'short', day: 'numeric' }, year: { month: 'long', year: 'numeric' } };
+const TICK = { week: { weekday: 'short' }, month: { day: 'numeric' }, year: { month: 'short' }, range: { month: 'short', day: 'numeric' } };
+const FULL = { week: { weekday: 'short', month: 'short', day: 'numeric' }, month: { weekday: 'short', month: 'short', day: 'numeric' }, year: { month: 'long', year: 'numeric' },
+  range: { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' } };
 const textWidth = (s) => String(s).length * 6.6; // 11px figures, near enough
 let uid = 0;
 
@@ -174,17 +180,18 @@ const smooth = (pts) => `M${pts[0][0]},${pts[0][1]}${curve(pts).join('')}`;
 // ---------------------------------------------------------------------------
 
 export function salesTrend(box, r, { table = false, animate = true } = {}) {
-  const p = PERIODS[r.period];
+  const shape = look(r);
+  const p = PERIODS[shape];
   const names = [rangeName(r.period, r.offset), previousName(r.period, r.offset)];
   const when = (at) => {
     const d = localDate(at);
-    return r.period === 'day' ? hourSpan(d.getUTCHours()) : fmt(d, FULL[r.period]);
+    return shape === 'day' ? hourSpan(d.getUTCHours()) : fmt(d, FULL[shape]);
   };
   const points = r.series.map((b, i) => {
     const d = localDate(b.at);
     const before = r.previous_series?.[i];
     return {
-      tick: r.period === 'day' ? hourText(d.getUTCHours()) : fmt(d, TICK[r.period]),
+      tick: shape === 'day' ? hourText(d.getUTCHours()) : fmt(d, TICK[shape]),
       when: when(b.at),
       value: Number(b.amount),
       count: Number(b.count),
@@ -288,7 +295,7 @@ export function salesTrend(box, r, { table = false, animate = true } = {}) {
     box.classList.add('is-pointing');
     fillTip(tip, pt.when, [
       pt.later ? { key: 'line', value: 'Still to come', label: names[0] } : { key: 'line', value: peso(pt.value), label: `${names[0]} · ${sales(pt.count)}${r.offset === 0 && i === last ? ' so far' : ''}` },
-      ...(pt.prev ? [{ key: 'prev', value: peso(pt.prev.value), label: r.period === 'day' ? names[1] : `${names[1]} · ${pt.prev.when}` }] : []),
+      ...(pt.prev ? [{ key: 'prev', value: peso(pt.prev.value), label: shape === 'day' ? names[1] : `${names[1]} · ${pt.prev.when}` }] : []),
     ]);
     // Beside the crosshair, on whichever side has room, in the box's pixels
     const scale = (svgEl.getBoundingClientRect().width || width) / width;
@@ -418,7 +425,7 @@ export function heatmap(box, r, { table = false, animate = true } = {}) {
   const svgW = labelW + cellW * cols;
   const room = textWidth(hourText(12)) + 10;
   const every = [1, 2, 3, 4, 6, 12].find((k) => k * cellW >= room) ?? 12;
-  const level = (n) => (n ? Math.max(1, Math.ceil((5 * n) / max)) : 0); // five steps of orange
+  const level = (n) => (n ? Math.max(1, Math.ceil((5 * n) / max)) : 0); // five steps of blue
 
   let svg = '';
   for (let d = 1; d <= 7; d++) {

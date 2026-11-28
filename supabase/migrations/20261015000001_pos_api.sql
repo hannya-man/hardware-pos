@@ -534,13 +534,20 @@ language sql stable set search_path = '' as $$
   select to_jsonb(p_user) - 'pin_hash' - 'totp_secret'
 $$;
 
+-- The unit it was sold by; lines from before units were kept show the
+-- item's unit now. Never the cost. plpgsql, not sql: unit_snapshot comes
+-- from a later migration file, which deploys apply after this one.
 create or replace function pos.sale_items_json(p_sale_id uuid) returns jsonb
-language sql stable set search_path = '' as $$
-  select coalesce(jsonb_agg(jsonb_build_object(
-      'id', i.id, 'sale_id', i.sale_id, 'name_snapshot', i.name_snapshot, 'quantity', i.quantity,
-      'unit_price_snapshot', i.unit_price_snapshot, 'line_total', i.line_total) order by i.seq), '[]'::jsonb)
-  from public.sale_items i where i.sale_id = p_sale_id
-$$;
+language plpgsql stable set search_path = '' as $$
+begin
+  return (
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'id', i.id, 'sale_id', i.sale_id, 'name_snapshot', i.name_snapshot, 'quantity', i.quantity,
+        'unit', coalesce(i.unit_snapshot, p.unit),
+        'unit_price_snapshot', i.unit_price_snapshot, 'line_total', i.line_total) order by i.seq), '[]'::jsonb)
+    from public.sale_items i left join public.products p on p.id = i.product_id
+    where i.sale_id = p_sale_id);
+end $$;
 
 -- A sale with its items, the cashier, and the credit customer (if any).
 create or replace function pos.sale_json(p_sale public.sales) returns jsonb
@@ -913,8 +920,10 @@ begin
   for v_item in
     select e.value from jsonb_array_elements(coalesce(p_payload -> 'items', '[]'::jsonb)) with ordinality as e(value, n) order by e.n
   loop
+    -- The unit the till sold it by, and what the item cost the store now (for
+    -- profit on the Sales report; a till never sends or sees the cost).
     insert into public.sale_items (id, sale_id, product_id, sku_snapshot, name_snapshot, unit_price_snapshot,
-      quantity, line_discount, line_total, voided_at, voided_by)
+      quantity, line_discount, line_total, voided_at, voided_by, unit_snapshot, cost_snapshot)
     values (
       (v_item ->> 'id')::uuid,
       (v_item ->> 'sale_id')::uuid,
@@ -926,7 +935,10 @@ begin
       coalesce((v_item ->> 'line_discount')::numeric, 0),
       (v_item ->> 'line_total')::numeric,
       (v_item ->> 'voided_at')::timestamptz,
-      (v_item ->> 'voided_by')::uuid)
+      (v_item ->> 'voided_by')::uuid,
+      left(coalesce(nullif(btrim(v_item ->> 'unit_snapshot'), ''),
+                    (select p.unit from public.products p where p.id = (v_item ->> 'product_id')::uuid)), 20),
+      (select p.cost_price from public.products p where p.id = (v_item ->> 'product_id')::uuid))
     on conflict (id) do nothing;
   end loop;
 
@@ -1554,7 +1566,8 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- Items and stock (owners). cost_price never leaves the server.
+-- Items and stock (owners). cost_price is only ever sent to owners' screens
+-- (pos_stock, the Sales report), never to a till's catalog.
 -- ---------------------------------------------------------------------------
 
 -- args: { include_archived }. Each item's good stock in the store and the
@@ -1572,11 +1585,11 @@ begin
   return (
     select coalesce(jsonb_agg(jsonb_build_object(
         'id', r.id, 'sku', r.sku, 'name', r.name, 'category_id', r.category_id, 'unit', r.unit,
-        'unit_price', r.unit_price, 'reorder_level', r.reorder_level, 'is_active', r.is_active,
+        'unit_price', r.unit_price, 'cost_price', r.cost_price, 'reorder_level', r.reorder_level, 'is_active', r.is_active,
         'store_good', r.store_good, 'warehouse_good', r.warehouse_good, 'damaged', r.damaged,
         'low_stock', r.store_good + r.warehouse_good <= r.reorder_level, 'on_order', r.on_order) order by r.name), '[]'::jsonb)
     from (
-      select p.id, p.sku, p.name, p.category_id, p.unit, p.unit_price, p.reorder_level, p.is_active,
+      select p.id, p.sku, p.name, p.category_id, p.unit, p.unit_price, p.cost_price, p.reorder_level, p.is_active,
              coalesce(sum(b.qty_good_remaining) filter (where b.location = 'store'), 0) as store_good,
              coalesce(sum(b.qty_good_remaining) filter (where b.location = 'warehouse'), 0) as warehouse_good,
              coalesce(sum(b.qty_damaged), 0) as damaged,
@@ -1671,6 +1684,7 @@ declare
   v_unit text := btrim(coalesce(args ->> 'unit', ''));
   v_category uuid;
   v_price numeric;
+  v_cost numeric;
   v_reorder numeric;
   v_store numeric;
   v_warehouse numeric;
@@ -1680,6 +1694,7 @@ begin
   v_user := pos.require_owner(auth);
   v_category := pos.arg_uuid(args, 'category_id', 'Category');
   v_price := pos.arg_number(args, 'unit_price', 'The price', 0);
+  v_cost := pos.arg_number(args, 'cost_price', 'The cost price', 0);
   v_reorder := pos.arg_number(args, 'reorder_level', 'The low stock level', 0);
   v_store := pos.arg_number(args, 'store_qty', 'The store count', 0);
   v_warehouse := pos.arg_number(args, 'warehouse_qty', 'The warehouse count', 0);
@@ -1709,7 +1724,7 @@ begin
   end loop;
 
   insert into public.products (sku, barcode, name, category_id, unit, unit_price, cost_price, reorder_level, is_active)
-  values (v_sku, v_barcode, v_name, v_category, v_unit, v_price, null, coalesce(v_reorder, 10), true)
+  values (v_sku, v_barcode, v_name, v_category, v_unit, v_price, v_cost, coalesce(v_reorder, 10), true)
   returning * into v_product;
 
   if coalesce(v_store, 0) > 0 then
@@ -1725,8 +1740,8 @@ begin
   return to_jsonb(v_product);
 end $$;
 
--- args: { id, name?, unit?, unit_price?, reorder_level?, is_active?,
--- store_qty?, warehouse_qty? }. The everyday edits from the Stock screen:
+-- args: { id, name?, unit?, unit_price?, cost_price? (null clears it),
+-- reorder_level?, is_active?, store_qty?, warehouse_qty? }. The everyday edits from the Stock screen:
 -- details, archive / restore, and the store / warehouse counts. Only the
 -- counts that were sent are set, so a sale made meanwhile isn't overwritten.
 create or replace function public.pos_product_update(auth jsonb, args jsonb default '{}'::jsonb) returns jsonb
@@ -1739,6 +1754,7 @@ declare
   v_name text;
   v_unit text;
   v_price numeric;
+  v_cost numeric;
   v_reorder numeric;
   v_active boolean;
   v_store numeric;
@@ -1767,6 +1783,7 @@ begin
     end if;
   end if;
   v_price := pos.arg_number(args, 'unit_price', 'The price', 0);
+  v_cost := pos.arg_number(args, 'cost_price', 'The cost price', 0);
   v_reorder := pos.arg_number(args, 'reorder_level', 'The low stock level', 0);
   v_active := pos.arg_bool(args, 'is_active', 'is_active');
   v_store := pos.arg_number(args, 'store_qty', 'The store count', 0);
@@ -1776,6 +1793,7 @@ begin
     name = coalesce(v_name, p.name),
     unit = coalesce(v_unit, p.unit),
     unit_price = coalesce(v_price, p.unit_price),
+    cost_price = case when args ? 'cost_price' then v_cost else p.cost_price end,
     reorder_level = coalesce(v_reorder, p.reorder_level),
     is_active = coalesce(v_active, p.is_active)
   where p.id = v_before.id
@@ -1820,14 +1838,17 @@ begin
   if v_reorder is not null and v_reorder <> v_before.reorder_level then
     v_changed := array_append(v_changed, 'reorder_level');
   end if;
+  if args ? 'cost_price' and v_cost is distinct from v_before.cost_price then
+    v_changed := array_append(v_changed, 'cost_price');
+  end if;
   if cardinality(v_changed) > 0 then
     perform pos.record_activity(auth, v_user.id, 'item_details_updated', 'product', v_after.id,
       jsonb_build_object('product_name', v_after.name, 'changed_fields', to_jsonb(v_changed)));
   end if;
 
   return jsonb_build_object('id', v_after.id, 'sku', v_after.sku, 'name', v_after.name, 'unit', v_after.unit,
-    'unit_price', v_after.unit_price, 'reorder_level', v_after.reorder_level, 'is_active', v_after.is_active,
-    'filled_orders', v_filled);
+    'unit_price', v_after.unit_price, 'cost_price', v_after.cost_price, 'reorder_level', v_after.reorder_level,
+    'is_active', v_after.is_active, 'filled_orders', v_filled);
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -1896,7 +1917,8 @@ end $$;
 -- Sales, shifts, returns (owners)
 -- ---------------------------------------------------------------------------
 
--- args: { from?, to?, status?, shift_id?, page? }. Newest first, with the
+-- args: { from?, to?, status?, shift_id?, cashier_id?, payment_method?,
+-- page? }. Newest first, with the
 -- items, the cashier, the credit customer, and a void waiting for approval,
 -- plus totals: completed sales per payment method over the whole range.
 create or replace function public.pos_sales(auth jsonb, args jsonb default '{}'::jsonb) returns jsonb
@@ -1904,6 +1926,8 @@ language plpgsql security definer set search_path = '' set timezone = 'UTC' as $
 declare
   v_shift uuid;
   v_status text := nullif(args ->> 'status', '');
+  v_method text := nullif(args ->> 'payment_method', '');
+  v_cashier uuid;
   v_from timestamptz;
   v_to timestamptz;
   v_page integer;
@@ -1913,6 +1937,7 @@ declare
 begin
   perform pos.require_owner(auth);
   v_shift := pos.arg_uuid(args, 'shift_id', 'Shift');
+  v_cashier := pos.arg_uuid(args, 'cashier_id', 'Staff');
   v_from := pos.arg_time(args, 'from', 'From');
   v_to := pos.arg_time(args, 'to', 'To');
   v_page := greatest(1, coalesce(pos.arg_number(args, 'page', 'page')::integer, 1));
@@ -1921,6 +1946,8 @@ begin
     select s from public.sales s
     where (v_shift is null or s.shift_id = v_shift)
       and (v_status is null or s.status = v_status)
+      and (v_cashier is null or s.cashier_id = v_cashier)
+      and (v_method is null or s.payment_method = v_method)
       and (v_from is null or s.client_created_at >= v_from)
       and (v_to is null or s.client_created_at <= v_to)
   ), page as (
@@ -1946,7 +1973,9 @@ begin
   return pos.page_json(v_rows, v_total, v_page, 100) || jsonb_build_object('totals', v_totals);
 end $$;
 
--- args: { period: day | week | month | year, offset?, cashier_id? }. The
+-- args: { period: day | week | month | year, offset?, cashier_id? }, or
+-- { from, to, cashier_id? } (dates, both included; period comes back as
+-- 'range', by the hour, day or month, against as many days before it). The
 -- Sales report for one period in the store's time zone (offset 0 is the
 -- current one, 1 the one before, ...): totals against the period before (up
 -- to the same moment, for the one under way), sales over time beside the
@@ -1971,12 +2000,39 @@ declare
   v_before timestamptz;
   v_before_end timestamptz;
   v_cashier uuid;
+  v_from date;
+  v_to date;
+  v_days integer;
 begin
   perform pos.require_owner(auth);
   v_cashier := pos.arg_uuid(args, 'cashier_id', 'Staff');
   v_offset := least(greatest(coalesce(pos.arg_number(args, 'offset', 'offset')::integer, 0), 0), 5000);
-  v_step := ('1 ' || v_unit)::interval;
-  v_local := date_trunc(v_unit, now() at time zone v_tz) - v_offset * v_step;
+  if nullif(args ->> 'from', '') is not null or nullif(args ->> 'to', '') is not null then
+    -- From one day to another, both included, instead of a day, week, ...
+    begin
+      v_from := (args ->> 'from')::date;
+      v_to := (args ->> 'to')::date;
+    exception when others then
+      perform pos.fail(422, 'Pick the first and the last day.');
+    end;
+    if v_from is null or v_to is null then
+      perform pos.fail(422, 'Pick the first and the last day.');
+    end if;
+    if v_to < v_from then
+      perform pos.fail(422, 'The last day is before the first one.');
+    end if;
+    v_days := v_to - v_from + 1;
+    if v_days > 366 then
+      perform pos.fail(422, 'Pick at most a year (366 days).');
+    end if;
+    v_unit := 'range';
+    v_bucket := case when v_days = 1 then 'hour' when v_days <= 92 then 'day' else 'month' end;
+    v_step := v_days * interval '1 day';
+    v_local := v_from::timestamp;
+  else
+    v_step := ('1 ' || v_unit)::interval;
+    v_local := date_trunc(v_unit, now() at time zone v_tz) - v_offset * v_step;
+  end if;
   v_start := v_local at time zone v_tz;
   v_end := (v_local + v_step) at time zone v_tz;
   v_before := (v_local - v_step) at time zone v_tz;
@@ -1993,12 +2049,19 @@ begin
     ), sold as (
       select * from everyone e where v_cashier is null or e.cashier_id = v_cashier
     ), lines as (
-      select i.product_id, i.name_snapshot, i.sku_snapshot, i.quantity, i.line_total, i.sale_id
+      -- cost: what the store paid for it when sold, or (for lines from before
+      -- costs were kept) the item's cost price now; null when neither is known.
+      select i.product_id, i.name_snapshot, i.sku_snapshot, i.quantity, i.line_total, i.sale_id,
+             i.quantity * coalesce(i.cost_snapshot, p.cost_price) as cost
       from public.sale_items i join sold s on s.id = i.sale_id
+      left join public.products p on p.id = i.product_id
     )
     select jsonb_build_object(
       'period', v_unit,
-      'offset', v_offset,
+      'bucket', v_bucket,
+      'days', v_days,
+      -- A chosen range counts as the current one while it's under way.
+      'offset', case when v_unit = 'range' then case when now() < v_end then 0 else 1 end else v_offset end,
       'first_day', to_char(v_local, 'YYYY-MM-DD'),
       'last_day', to_char(v_local + v_step - interval '1 day', 'YYYY-MM-DD'),
       'now', to_char(now() at time zone v_tz, 'YYYY-MM-DD"T"HH24:MI:SS'),
@@ -2009,6 +2072,9 @@ begin
       'totals', jsonb_build_object(
         'amount', (select coalesce(sum(s.total_amount), 0) from sold s),
         'count', (select count(*) from sold),
+        -- Profit over the lines whose cost is known, and what those lines sold for.
+        'profit', (select coalesce(sum(l.line_total - l.cost), 0) from lines l where l.cost is not null),
+        'costed_amount', (select coalesce(sum(l.line_total), 0) from lines l where l.cost is not null),
         'previous_amount', (select coalesce(sum(s.total_amount), 0) from public.sales s
                             where s.status = 'completed' and s.client_created_at >= v_before and s.client_created_at < v_before_end
                               and (v_cashier is null or s.cashier_id = v_cashier)),
@@ -2027,23 +2093,29 @@ begin
                             and (v_cashier is null or s.cashier_id = v_cashier))),
       'series', (select jsonb_agg(jsonb_build_object('at', to_char(b.at, 'YYYY-MM-DD"T"HH24:MI:SS'),
                                                      'amount', coalesce(x.amount, 0), 'count', coalesce(x.n, 0)) order by b.at)
-                 from generate_series(v_local, v_local + v_step - ('1 ' || v_bucket)::interval, ('1 ' || v_bucket)::interval) as b(at)
+                 from generate_series(date_trunc(v_bucket, v_local), date_trunc(v_bucket, v_local + v_step - interval '1 microsecond'),
+                                      ('1 ' || v_bucket)::interval) as b(at)
                  left join (select date_trunc(v_bucket, s.local_at) as at, sum(s.total_amount) as amount, count(*) as n
                             from sold s group by 1) x on x.at = b.at),
       -- The whole period before, bucket by bucket, to draw beside it.
       'previous_series', (select jsonb_agg(jsonb_build_object('at', to_char(b.at, 'YYYY-MM-DD"T"HH24:MI:SS'),
                                                               'amount', coalesce(x.amount, 0), 'count', coalesce(x.n, 0)) order by b.at)
-                          from generate_series(v_local - v_step, v_local - ('1 ' || v_bucket)::interval, ('1 ' || v_bucket)::interval) as b(at)
+                          from generate_series(date_trunc(v_bucket, v_local - v_step), date_trunc(v_bucket, v_local - interval '1 microsecond'),
+                                               ('1 ' || v_bucket)::interval) as b(at)
                           left join (select date_trunc(v_bucket, s.client_created_at at time zone v_tz) as at, sum(s.total_amount) as amount, count(*) as n
                                      from public.sales s
                                      where s.status = 'completed' and s.client_created_at >= v_before and s.client_created_at < v_start
                                        and (v_cashier is null or s.cashier_id = v_cashier)
                                      group by 1) x on x.at = b.at),
       'items', (select coalesce(jsonb_agg(jsonb_build_object('product_id', x.product_id, 'sku', coalesce(p.sku, x.sku), 'name', coalesce(p.name, x.name),
-                                                             'unit', p.unit, 'quantity', x.quantity, 'amount', x.amount, 'sales', x.sales)
+                                                             'unit', p.unit, 'quantity', x.quantity, 'amount', x.amount, 'sales', x.sales,
+                                                             'profit', case when x.costed > 0 then x.costed - x.cost end,
+                                                             'costed_amount', x.costed)
                                           order by x.amount desc, coalesce(p.name, x.name)), '[]'::jsonb)
                 from (select l.product_id, max(l.name_snapshot) as name, max(l.sku_snapshot) as sku, sum(l.quantity) as quantity,
-                             sum(l.line_total) as amount, count(distinct l.sale_id) as sales
+                             sum(l.line_total) as amount, count(distinct l.sale_id) as sales,
+                             coalesce(sum(l.line_total) filter (where l.cost is not null), 0) as costed,
+                             coalesce(sum(l.cost), 0) as cost
                       from lines l group by l.product_id) x
                 left join public.products p on p.id = x.product_id),
       'payment', (select coalesce(jsonb_agg(jsonb_build_object('method', x.payment_method, 'amount', x.amount, 'count', x.n)

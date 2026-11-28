@@ -12,8 +12,9 @@ import { session, withServerAuth } from './session.js';
 import { askToVoid, openVoidRequest } from './voids.js';
 import {
   $, esc, peso, qty, round2, fmtTime, fmtDate, fmtDateTime, humanize, badge, avatar, setStatus, showSelected, countTo,
-  tableMessage, renderRows, onAction, openModal, closeModal, productPicker, showConfirm, toast, downloadCsv,
+  tableMessage, renderRows, onAction, openModal, closeModal, productPicker, showConfirm, toast, downloadCsv, printSlip,
 } from './ui.js';
+import { searchMatcher } from './input-handler.js';
 
 const PAY_LABELS = { cash: 'Cash', gcash: 'GCash / PayMaya', bank: 'Bank transfer', credit: 'Credit', card: 'Card', other: 'Other' };
 const rowsOf = (result) => result.data ?? result; // paginated or plain
@@ -25,7 +26,7 @@ const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${peso(Math.abs(n))}`;
 const paymentLabel = (s) => (s.payment_method === 'credit' ? `Credit · ${s.customer?.name ?? 'customer'}` : PAY_LABELS[s.payment_method] ?? humanize(s.payment_method));
 
 function itemsSummary(items = [], shown = 2) {
-  const text = items.slice(0, shown).map((i) => `${i.name_snapshot} × ${qty(i.quantity)}`).join(', ');
+  const text = items.slice(0, shown).map((i) => `${i.name_snapshot} × ${qty(i.quantity)}${i.unit ? ` ${i.unit}` : ''}`).join(', ');
   return esc(text) + (items.length > shown ? ` <span class="muted">+${items.length - shown} more</span>` : '');
 }
 
@@ -87,18 +88,59 @@ const saleRow = (s) => `
       : s.pending_void ? `<span class="cell-sub">${badge('Void waiting', 'warn')}</span>` : ''}</td>
   </tr>`;
 
-function drawSales(result) {
-  renderRows('salesTable', sales, saleRow, 'No sales in this period yet.');
+// What the search box looks through: items (in English or Bisaya), the
+// amount, the Ref no. on the slip, staff, payment and customer.
+const saleText = (s) => [s.id.slice(0, 8), Number(s.total_amount).toFixed(2), peso(s.total_amount), s.cashier?.full_name,
+  paymentLabel(s), s.payment_reference, ...(s.items ?? []).map((i) => i.name_snapshot)].join(' ');
+
+let salesResult = null;
+function drawSales(result = salesResult) {
+  salesResult = result;
+  const words = $('salesSearch').value.trim();
+  const isMatch = searchMatcher(words);
+  const shown = words ? sales.filter((s) => isMatch(saleText(s))) : sales;
+  renderRows('salesTable', shown, saleRow, words ? `No sale here matches “${words}”.` : 'No sales in this period yet.');
   showMore('salesMoreBtn', result, sales.length);
+  // shortcut: searches the pages loaded so far (100 sales each); a server-side search if a period ever has far more.
+  const left = Math.max(0, Number(result?.total ?? 0) - sales.length);
+  $('salesSearchNote').hidden = !(words && left);
+  $('salesSearchNote').textContent = `Searched the first ${sales.length} sales. Show more to search the other ${left}.`;
+}
+
+// A day typed in the date boxes, from this device's midnight to the next.
+const localDay = (ymd, end = false) => new Date(`${ymd}T${end ? '23:59:59.999' : '00:00:00'}`).toISOString();
+const todayYmd = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
+
+function salesFilters(page = 1) {
+  const dates = salesPeriod === 'dates';
+  return {
+    from: dates ? localDay($('salesFrom').value) : periodStart(salesPeriod),
+    to: dates ? localDay($('salesTo').value, true) : null,
+    cashier_id: $('salesStaff').value,
+    payment_method: $('salesPayment').value,
+    page,
+  };
+}
+
+async function fillSalesStaff() {
+  const select = $('salesStaff');
+  if (select.options.length > 1) return;
+  const staff = await withServerAuth(() => fetchUsers(true)).catch(() => []);
+  select.insertAdjacentHTML('beforeend', staff.map((u) => `<option value="${esc(u.id)}">${esc(u.full_name)}</option>`).join(''));
 }
 
 export async function renderSales() {
   $('salesPeriod').querySelectorAll('[data-period]').forEach((b) => b.classList.toggle('active', b.dataset.period === salesPeriod));
+  $('salesDates').hidden = salesPeriod !== 'dates';
   tableMessage('salesTable', 'Loading…');
   showMore('salesMoreBtn', null, 0);
+  $('salesSearchNote').hidden = true;
+  await fillSalesStaff();
   await flushOutbox().catch(() => {}); // include sales made on this device moments ago
   try {
-    const result = await withServerAuth(() => fetchSales({ from: periodStart(salesPeriod) }));
+    if (salesPeriod === 'dates' && !($('salesFrom').value && $('salesTo').value)) throw new Error('Pick the first and the last day.');
+    if (salesPeriod === 'dates' && $('salesFrom').value > $('salesTo').value) throw new Error('The first day is after the last one.');
+    const result = await withServerAuth(() => fetchSales(salesFilters()));
     sales = rowsOf(result);
     salesPage = 1;
     const totals = result.totals ?? {};
@@ -114,7 +156,7 @@ export async function renderSales() {
 }
 
 $('salesMoreBtn').addEventListener('click', () => loadMore('salesMoreBtn', async () => {
-  const result = await withServerAuth(() => fetchSales({ from: periodStart(salesPeriod), page: salesPage + 1 }));
+  const result = await withServerAuth(() => fetchSales(salesFilters(salesPage + 1)));
   salesPage = result.current_page;
   sales = addPage(sales, rowsOf(result));
   drawSales(result);
@@ -124,8 +166,12 @@ $('salesPeriod').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-period]');
   if (!btn) return;
   salesPeriod = btn.dataset.period;
+  if (salesPeriod === 'dates' && !$('salesFrom').value) $('salesFrom').value = $('salesTo').value = todayYmd();
   renderSales();
 });
+for (const id of ['salesStaff', 'salesPayment']) $(id).addEventListener('change', renderSales);
+for (const id of ['salesFrom', 'salesTo']) $(id).addEventListener('change', () => { if ($(id).value) renderSales(); });
+$('salesSearch').addEventListener('input', () => drawSales());
 
 onAction('salesTable', { open: (id) => openSale(sales.find((s) => s.id === id)) });
 
@@ -150,7 +196,7 @@ function openSale(sale) {
   $('saleFacts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
   $('saleLines').innerHTML = (sale.items ?? []).map((i) => `
     <div class="summary-line">
-      <div><span class="summary-name">${esc(i.name_snapshot)}</span><span class="summary-sub">${qty(i.quantity)} × ${peso(i.unit_price_snapshot)}</span></div>
+      <div><span class="summary-name">${esc(i.name_snapshot)}</span><span class="summary-sub">${qty(i.quantity)}${i.unit ? ` ${esc(i.unit)}` : ''} × ${peso(i.unit_price_snapshot)}</span></div>
       <span class="summary-amt">${peso(i.line_total)}</span>
     </div>`).join('');
   $('saleTotal').textContent = peso(sale.total_amount);
@@ -158,6 +204,27 @@ function openSale(sale) {
   $('saleVoidRequestBtn').hidden = sale.status !== 'completed' || !sale.pending_void;
   openModal('saleOverlay');
 }
+
+// A copy of the customer's stock-out slip, marked as one so nothing is handed over twice.
+$('salePrintBtn').addEventListener('click', () => {
+  const sale = openSaleRow;
+  printSlip({
+    title: 'Stock-out slip (copy)',
+    facts: [
+      ['Date', fmtDateTime(sale.client_created_at)],
+      ['Ref no.', sale.id.slice(0, 8).toUpperCase()],
+      ['Cashier', sale.cashier?.full_name],
+      ['Payment', paymentLabel(sale)],
+      ['Customer', sale.customer?.name],
+      ['Printed', fmtDateTime(new Date())],
+    ],
+    lines: (sale.items ?? []).map((i) => ({ quantity: i.quantity, unit: i.unit, name: i.name_snapshot })),
+    checkLabel: 'Out',
+    signatures: ['Released by', 'Received by'],
+    note: sale.status === 'completed' ? null : `This sale was ${humanize(sale.status).toLowerCase()}.`,
+    footer: 'Thank you for shopping at RRC Merchandise!',
+  });
+});
 
 // Asking only starts it: a second owner has to agree (voids.js).
 $('saleVoidBtn').addEventListener('click', async () => {
