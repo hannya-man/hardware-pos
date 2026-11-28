@@ -333,6 +333,7 @@
             <div class="card kpi"><span class="kpi-label">Credit collected</span><span class="kpi-value" id="reportCollected">—</span><span class="kpi-sub" id="reportCollectedSub"></span></div>
           </div>
           <p class="note" id="reportVoided" hidden></p>
+          <p class="note" id="reportReturned" hidden></p>
           <div class="card">
             <div class="card-head"><h2 id="reportSeriesTitle">Sales by day</h2><button type="button" class="btn btn-sm btn-ghost" id="reportSeriesTable">Show as table</button></div>
             <div class="chart" id="reportSeries"></div>
@@ -433,10 +434,54 @@
         </div>
       </section>
 
-      <!-- Returns -->
-      <section id="viewReturns" class="view" hidden>
+      <!-- Returns: items back from a sale (anyone, with an owner's OK), or without a slip (owners) -->
+      <section id="viewReturns" class="view stack" hidden>
         <div class="card narrow">
-          <div class="card-head"><h2>Accept a return</h2></div>
+          <div class="card-head"><h2>Take back items from a sale</h2><span class="muted">Needs the internet</span></div>
+          <div class="find-row">
+            <div class="field"><label for="retRef">Ref no. on the customer's slip</label><input id="retRef" class="input" type="text" placeholder="e.g. 3F9A12BC" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="36"></div>
+            <button type="button" class="btn btn-primary" id="retFindBtn"><span data-icon="search"></span>Find the sale</button>
+          </div>
+          <p id="retFindStatus" class="form-status"></p>
+          <div id="retRecent" class="recent-sales" hidden><span class="label">Or a sale from this till today</span><div id="retRecentList"></div></div>
+
+          <div id="retSale" hidden>
+            <dl class="facts" id="retFacts"></dl>
+            <div class="field"><span class="label">What is coming back</span><div id="retLines" class="return-lines"></div></div>
+            <div class="field">
+              <span class="label">The customer gets</span>
+              <div class="choice-row choice-row-3" id="retRefund">
+                <label class="choice"><input type="radio" name="retRefund" value="cash" checked><span><strong>Cash back</strong><span id="retCashText">From the drawer</span></span></label>
+                <label class="choice" id="retCreditChoice"><input type="radio" name="retRefund" value="credit"><span><strong>Off their utang</strong><span id="retCreditText">Less to pay</span></span></label>
+                <label class="choice"><input type="radio" name="retRefund" value="exchange"><span><strong>The same item again</strong>An exchange, no money</span></label>
+              </div>
+            </div>
+            <div class="field"><label for="retWhy">Why is it coming back?</label><input id="retWhy" class="input" type="text" placeholder="e.g. wrong size, broken" autocomplete="off" maxlength="255"></div>
+            <div id="retApproval">
+              <span class="label">An owner's OK</span>
+              <div class="field-row">
+                <div class="field"><label for="retOwner">Owner</label><select id="retOwner" class="input"></select></div>
+                <div class="field"><label for="retOwnerPin">Owner's password</label><input id="retOwnerPin" class="input input-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></div>
+              </div>
+              <div class="field" id="retOwnerCodeField" hidden><label for="retOwnerCode">Code from the authenticator app</label><input id="retOwnerCode" class="input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456"></div>
+            </div>
+            <div class="form-foot">
+              <p id="retStatus" class="form-status"></p>
+              <button type="button" class="btn btn-primary btn-lg" id="retSubmitBtn">Take back</button>
+            </div>
+          </div>
+
+          <div id="retDone" class="done-panel" hidden>
+            <p id="retDoneText"></p>
+            <div class="modal-actions">
+              <button type="button" class="btn" id="retPrintBtn"><span data-icon="print"></span>Print the return slip</button>
+              <button type="button" class="btn btn-primary" id="retNextBtn">Another return</button>
+            </div>
+          </div>
+        </div>
+
+        <details class="card narrow fold" id="retNoSlip">
+          <summary>No slip? An owner can take an item back without one</summary>
           <div class="field">
             <label for="retProductSearch">Item</label>
             <div class="search picker">
@@ -459,10 +504,10 @@
             <textarea id="retReason" class="input" rows="2" placeholder="Invoice or slip number, or the reason for the return"></textarea>
           </div>
           <div class="form-foot">
-            <p id="retStatus" class="form-status"></p>
-            <button type="button" class="btn btn-primary" id="retSubmitBtn">Accept return</button>
+            <p id="retNoSlipStatus" class="form-status"></p>
+            <button type="button" class="btn btn-primary" id="retNoSlipBtn">Accept return</button>
           </div>
-        </div>
+        </details>
       </section>
 
       <!-- Staff -->
@@ -635,6 +680,7 @@
     <div class="summary-total"><span>Total</span><strong id="saleTotal"></strong></div>
     <div class="modal-actions">
       <button type="button" id="salePrintBtn" class="btn"><span data-icon="print"></span>Print the slip again</button>
+      <button type="button" id="saleReturnBtn" class="btn"><span data-icon="undo"></span>Take items back</button>
       <button type="button" id="saleVoidBtn" class="btn btn-danger-soft">Void this sale</button>
       <button type="button" id="saleVoidRequestBtn" class="btn" hidden>See the void request</button>
     </div>

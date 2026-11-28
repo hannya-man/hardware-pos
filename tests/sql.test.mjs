@@ -920,6 +920,79 @@ check('sales report: a negative offset means this period', res.status === 200 &&
   check('a new item with its cost price, sold by the dozen', res.status === 200 && near(res.body.cost_price, 90) && res.body.unit === 'dozen', res.body);
 }
 
+// Returns from a sale: a cashier takes them, with an owner's OK; the customer
+// gets cash back, the amount off what they owe, or the same item again.
+{
+  const auth = U(cashierToken, { shift_id: shiftId });
+  const cashId = randomUUID();
+  const credId = randomUUID();
+  res = await rpc(db, 'pos_sync_push', { auth: T(), args: { items: [
+    saleItem({ sale: cashId, lines: [{ ...cement, qty: 3 }, { ...rebar, qty: 2 }], tendered: 1e5 }),
+    saleItem({ sale: credId, method: 'credit', customer: customerId, paid: 0, lines: [{ ...cement, qty: 2 }] }),
+  ] } });
+  check('returns: two sales to take items back from', Object.values(res.body.results).every((r) => r.ok), res.body);
+  res = await rpc(db, 'pos_return_find', { auth, args: { ref: cashId.slice(0, 8).toUpperCase() } });
+  check('a cashier finds the sale by the Ref no. on its slip, nothing returned yet', res.status === 200 && res.body.id === cashId
+    && res.body.items.length === 2 && res.body.items.every((i) => Number(i.returned) === 0), res.body);
+  refused('returns: a made-up Ref no.', await rpc(db, 'pos_return_find', { auth, args: { ref: '00000000' } }), 404);
+  refused('returns: too short to tell which sale', await rpc(db, 'pos_return_find', { auth, args: { ref: 'ab' } }), 422);
+  const voidedId = (await one(`select id from public.sales where status = 'voided' limit 1`)).id;
+  refused('returns: nothing comes back from a voided sale', await rpc(db, 'pos_return_find', { auth, args: { ref: voidedId } }), 422, 'voided');
+
+  const cementLine = res.body.items.find((i) => i.name_snapshot === cement.product.name);
+  const rebarLine = res.body.items.find((i) => i.name_snapshot === rebar.product.name);
+  const unit = Number(cementLine.line_total) / Number(cementLine.quantity);
+  const line = (extra = {}) => ({ id: randomUUID(), sale_item_id: cementLine.id, quantity: 1, condition: 'good', ...extra });
+  const args = (extra = {}) => ({ sale_id: cashId, refund: 'cash', reason: 'Wrong size', lines: [line()], approver_id: owner1, pin: '111111',
+    client_created_at: nowIso(), ...extra });
+  const stock = async (column) => Number((await one(`select coalesce(sum(${column}), 0) q from public.stock_batches where product_id = $1`, [cement.product.id])).q);
+  const takenBack = async () => (await one(`select count(*)::int n from public.sales_returns where original_sale_item_id = $1`, [cementLine.id])).n;
+
+  refused('returns: a cashier needs an owner to approve', await rpc(db, 'pos_return_sale', { auth, args: args({ approver_id: null }) }), 422, 'owner has to approve');
+  refused("returns: a cashier can't approve", await rpc(db, 'pos_return_sale', { auth, args: args({ approver_id: cashier, pin: '1234' }) }), 422, 'owner has to approve');
+  res = await rpc(db, 'pos_return_sale', { auth, args: args({ pin: '999999' }) });
+  check("returns: a wrong owner's password is refused, and nothing comes back", res.status === 422 && (await takenBack()) === 0, res.body);
+  const good = await stock('qty_good_remaining');
+  const cash = args({ lines: [line({ quantity: 2 })] });
+  res = await rpc(db, 'pos_return_sale', { auth, args: cash });
+  check("returns: cash back, the owner's OK, two bags back on sale", res.status === 200 && res.body.refund === 'cash' && near(res.body.amount, 2 * unit)
+    && res.body.approved_by?.full_name === 'Owner One' && (await stock('qty_good_remaining')) === good + 2, res.body);
+  const kept = await one(`select refund_method, refund_amount::float a, approved_by, processed_by, shift_id from public.sales_returns where id = $1`, [cash.lines[0].id]);
+  check('...kept with the money, who took it back, who approved it, and the shift', kept.refund_method === 'cash' && near(kept.a, 2 * unit)
+    && kept.approved_by === owner1 && kept.processed_by === cashier && kept.shift_id === shiftId, kept);
+  res = await rpc(db, 'pos_return_sale', { auth, args: cash });
+  check('returns: sent again, taken back once', res.status === 200 && res.body.already_done && (await takenBack()) === 1 && (await stock('qty_good_remaining')) === good + 2, res.body);
+  refused('returns: no more than was sold', await rpc(db, 'pos_return_sale', { auth, args: args({ lines: [line({ quantity: 2 })] }) }), 422, 'Only 1 of');
+  refused('returns: good or damaged', await rpc(db, 'pos_return_sale', { auth, args: args({ lines: [line({ condition: 'meh' })] }) }), 422);
+  refused('returns: a reason', await rpc(db, 'pos_return_sale', { auth, args: args({ reason: ' ' }) }), 422);
+  refused("returns: only a credit sale's comes off what's owed", await rpc(db, 'pos_return_sale', { auth, args: args({ refund: 'credit' }) }), 422, 'Only a credit');
+  const damagedBefore = await stock('qty_damaged');
+  const goodBefore = await stock('qty_good_remaining');
+  res = await rpc(db, 'pos_return_sale', { auth, args: args({ refund: 'exchange', lines: [line({ condition: 'damaged' })] }) });
+  check('returns: a damaged bag exchanged for a good one: no money, the damaged one kept apart', res.status === 200 && near(res.body.amount, 0)
+    && (await stock('qty_damaged')) === damagedBefore + 1 && (await stock('qty_good_remaining')) === goodBefore - 1, res.body);
+
+  // Off what the customer owes; an owner approves their own
+  const owed = async () => Number((await rpc(db, 'pos_customer', { auth, args: { id: customerId } })).body.customer.owed);
+  const owedBefore = await owed();
+  const credit = (await rpc(db, 'pos_return_find', { auth, args: { ref: credId } })).body;
+  res = await rpc(db, 'pos_return_sale', { auth: U(o1), args: { sale_id: credId, refund: 'credit', reason: 'Bought too many', client_created_at: nowIso(),
+    lines: [{ id: randomUUID(), sale_item_id: credit.items[0].id, quantity: 1, condition: 'good' }] } });
+  check('returns: an owner needs no one else; off what the customer owes', res.status === 200 && res.body.approved_by?.full_name === 'Owner One'
+    && near(owedBefore - (await owed()), unit) && near(res.body.customer_owed, owedBefore - unit), [owedBefore, res.body]);
+  refused("a sale some items of came back can't be voided", await rpc(db, 'pos_void_request_create', { auth: U(o1), args: { sale_id: cashId, reason: 'Wrong items' } }), 422, 'already returned');
+
+  // On the shift (the cash left its drawer) and on the Sales report
+  const shiftReturns = (await rpc(db, 'pos_shift', { auth: U(o1), args: { id: shiftId } })).body.returns;
+  check('the shift lists its returns, the cash given back among them', shiftReturns.some((r) => r.refund_method === 'cash' && near(r.refund_amount, 2 * unit)), shiftReturns);
+  const today = (await one(`select to_char(now() at time zone 'Asia/Manila', 'YYYY-MM-DD') d`)).d;
+  const totals = (await rpc(db, 'pos_sales_report', { auth: U(o1), args: { from: today, to: today } })).body.totals;
+  check('sales report: what was given back, and the exchange', near(totals.returned_amount, 3 * unit) && totals.returned_count === 3 && totals.exchanged_count === 1, totals);
+  const sold = (await rpc(db, 'pos_sales', { auth: U(o1), args: { from: new Date(Date.now() - 60e3).toISOString() } })).body.data.find((s) => s.id === cashId);
+  check('the Sales screen shows how many of each came back', Number(sold.items.find((i) => i.id === cementLine.id).returned) === 3
+    && Number(sold.items.find((i) => i.id === rebarLine.id).returned) === 0, sold.items);
+}
+
 // ---------------------------------------------------------------------------
 // Orders wait for stock: a count stops at 0, what's missing goes on order,
 // and whatever stock comes in fills the oldest order first.

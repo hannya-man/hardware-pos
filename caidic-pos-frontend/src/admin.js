@@ -1,18 +1,19 @@
 // admin.js — Sales (voids themselves are in voids.js), Shifts (with each
-// shift's timeline), Returns, and Staff. Hiding a screen in the menu is only
+// shift's timeline), Returns (everyone, with an owner's OK), and Staff. Hiding a screen in the menu is only
 // a convenience: every call here hits a server function that checks the role
 // itself.
 
 import QRCode from 'qrcode';
 import {
-  flushOutbox, fetchSales, fetchShifts, fetchShift, submitReturn,
+  flushOutbox, fetchSales, fetchShifts, fetchShift, submitReturn, findSaleForReturn, returnItems,
   fetchUsers, createUser, updateUser, setupTwoFactor, verifyTwoFactor, disableTwoFactor, fetchAuditLog, fetchActivity,
 } from './sync-worker.js';
+import { db } from './local-db.js';
 import { session, withServerAuth } from './session.js';
 import { askToVoid, openVoidRequest } from './voids.js';
 import {
   $, esc, peso, qty, round2, fmtTime, fmtDate, fmtDateTime, humanize, badge, avatar, setStatus, showSelected, countTo,
-  tableMessage, renderRows, onAction, openModal, closeModal, productPicker, showConfirm, toast, downloadCsv, printSlip,
+  tableMessage, renderRows, onAction, openModal, closeModal, productPicker, showConfirm, toast, downloadCsv, printSlip, icon,
 } from './ui.js';
 import { searchMatcher } from './input-handler.js';
 
@@ -196,14 +197,21 @@ function openSale(sale) {
   $('saleFacts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
   $('saleLines').innerHTML = (sale.items ?? []).map((i) => `
     <div class="summary-line">
-      <div><span class="summary-name">${esc(i.name_snapshot)}</span><span class="summary-sub">${qty(i.quantity)}${i.unit ? ` ${esc(i.unit)}` : ''} × ${peso(i.unit_price_snapshot)}</span></div>
+      <div><span class="summary-name">${esc(i.name_snapshot)}</span><span class="summary-sub">${qty(i.quantity)}${i.unit ? ` ${esc(i.unit)}` : ''} × ${peso(i.unit_price_snapshot)}${Number(i.returned) ? ` · <span class="text-bad">${qty(i.returned)} returned</span>` : ''}</span></div>
       <span class="summary-amt">${peso(i.line_total)}</span>
     </div>`).join('');
   $('saleTotal').textContent = peso(sale.total_amount);
-  $('saleVoidBtn').hidden = sale.status !== 'completed' || !!sale.pending_void;
+  const returned = (sale.items ?? []).some((i) => Number(i.returned));
+  $('saleReturnBtn').hidden = sale.status !== 'completed' || (sale.items ?? []).every((i) => Number(i.returned) >= Number(i.quantity));
+  $('saleVoidBtn').hidden = sale.status !== 'completed' || !!sale.pending_void || returned; // a void would take back the returned items twice
   $('saleVoidRequestBtn').hidden = sale.status !== 'completed' || !sale.pending_void;
   openModal('saleOverlay');
 }
+
+$('saleReturnBtn').addEventListener('click', () => {
+  closeModal('saleOverlay');
+  startReturn(openSaleRow.id);
+});
 
 // A copy of the customer's stock-out slip, marked as one so nothing is handed over twice.
 $('salePrintBtn').addEventListener('click', () => {
@@ -280,6 +288,9 @@ const EVENT_TEXT = {
   void_cancelled: (d) => `Cancelled the request to void a ${peso(d.total_amount)} sale`,
   sale_voided: (d) => `Voided a ${peso(d.total_amount)} sale${d.approved_by ? ` (approved by ${d.approved_by})` : ''}: “${d.reason ?? ''}”`,
   return_accepted: (d) => `Accepted a return: ${qty(d.quantity)} × ${d.product_name ?? 'item'} (${d.condition ?? ''})`,
+  items_returned: (d) => `Took back ${d.item_count ?? ''} item${d.item_count === 1 ? '' : 's'} from sale ${d.sale_ref ?? ''}: ${{
+    cash: `${peso(d.amount)} cash back`, credit: `${peso(d.amount)} off their utang`, exchange: 'exchanged for the same item' }[d.refund] ?? ''}${
+    d.approved_by ? ` (approved by ${d.approved_by})` : ''}`,
   staff_added: (d) => `Added staff account ${d.staff_name}`,
   staff_updated: (d) => `Edited staff account ${d.staff_name}`,
   staff_deactivated: (d) => `Deactivated ${d.staff_name}`,
@@ -374,7 +385,7 @@ async function openShiftDetail(id) {
 
   // The till works out what the drawer should hold; the records on the
   // server should say the same.
-  const byRecords = drawerByRecords(shift, shiftSales, payments);
+  const byRecords = drawerByRecords(shift, shiftSales, payments, shiftData.returns ?? []);
   const mismatch = shift.status === 'closed' && shift.expected_cash != null && Math.abs(byRecords - Number(shift.expected_cash)) > 0.009;
   $('shiftCashCheck').hidden = !mismatch;
   $('shiftCashCheck').textContent = mismatch
@@ -385,14 +396,16 @@ async function openShiftDetail(id) {
 }
 
 // What the drawer should hold by the server's own records: the opening cash,
-// cash sales, down payments on credit sales, and cash credit payments. A sale
-// voided after the shift ended still counts, as it did when the till closed.
-function drawerByRecords(shift, shiftSales, payments) {
+// cash sales, down payments on credit sales, and cash credit payments, less
+// cash given back for returns. A sale voided after the shift ended still
+// counts, as it did when the till closed.
+function drawerByRecords(shift, shiftSales, payments, returns) {
   const counted = shiftSales.filter((s) => s.status === 'completed'
     || (s.status === 'voided' && shift.ended_at && s.updated_at > shift.ended_at));
   return round2(Number(shift.opening_cash ?? 0)
     + counted.reduce((t, s) => t + (s.payment_method === 'cash' ? Number(s.total_amount) : s.payment_method === 'credit' ? Number(s.amount_paid ?? 0) : 0), 0)
-    + payments.reduce((t, p) => t + (p.payment_method === 'cash' ? Number(p.amount) : 0), 0));
+    + payments.reduce((t, p) => t + (p.payment_method === 'cash' ? Number(p.amount) : 0), 0)
+    - returns.reduce((t, x) => t + (x.refund_method === 'cash' ? Number(x.refund_amount) : 0), 0));
 }
 
 function timelineEntries() {
@@ -439,16 +452,248 @@ $('shiftDownloadBtn').addEventListener('click', () => {
 });
 
 // ---------------------------------------------------------------------------
-// RETURNS (owner). Needs proof: an invoice or slip number, or a reason.
+// RETURNS. A customer brings items back from a sale. Anyone finds the sale by
+// the Ref no. on the slip (or picks one of this till's sales today), says how
+// many of each come back and whether they're good or damaged, and what the
+// customer gets: cash from the drawer, the amount off their utang, or the
+// same item again. A cashier needs an owner's OK, typed at this till. The
+// server checks what is left to return, so this needs the internet. Owners
+// can also take an item back without a slip, as before.
 // ---------------------------------------------------------------------------
 
+let returnSale = null; // the sale found, each line with how many came back already
+let lastReturn = null; // what was just taken back, for its slip
+let pendingReturn = null; // a sale chosen on the Sales screen, to open here
+const REFUND_NAMES = { cash: 'Cash back', credit: 'Off their utang', exchange: 'The same item again' };
+const stillHere = (i) => Math.max(0, Number(i.quantity) - Number(i.returned ?? 0));
+const unitPrice = (i) => Number(i.line_total) / Number(i.quantity);
+const refundChoice = () => document.querySelector('input[name="retRefund"]:checked').value;
+
+export async function renderReturns() {
+  $('retNoSlip').hidden = session.user?.role !== 'owner';
+  resetNoSlip();
+  $('retDone').hidden = true;
+  $('retRef').value = '';
+  setStatus('retFindStatus');
+  showReturnSale(null);
+  await drawRecentSales();
+  if (pendingReturn) {
+    $('retRef').value = pendingReturn.slice(0, 8).toUpperCase();
+    pendingReturn = null;
+    await findReturnSale();
+  }
+}
+
+// This till's own sales today, newest first: for a customer without the slip.
+async function drawRecentSales() {
+  const today = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+  const recent = (await db.sales.where('client_created_at').aboveOrEqual(today).filter((s) => s.status === 'completed').toArray())
+    .sort((a, b) => b.client_created_at.localeCompare(a.client_created_at)).slice(0, 8);
+  const lines = await db.sale_items.where('sale_id').anyOf(recent.map((s) => s.id)).toArray();
+  $('retRecent').hidden = !recent.length;
+  $('retRecentList').innerHTML = recent.map((s) => `
+    <button type="button" class="pick-row" data-ref="${esc(s.id)}">
+      <span class="pick-row-main">${esc(lines.filter((l) => l.sale_id === s.id).map((l) => `${l.name_snapshot} × ${qty(l.quantity)}`).join(', '))}</span>
+      <span class="pick-row-sub">${esc(clock(s.client_created_at))} · Ref ${esc(s.id.slice(0, 8).toUpperCase())} · ${esc(peso(s.total_amount))}</span>
+    </button>`).join('');
+}
+
+$('retRecentList').addEventListener('click', (e) => {
+  const row = e.target.closest('[data-ref]');
+  if (!row) return;
+  $('retRef').value = row.dataset.ref.slice(0, 8).toUpperCase();
+  findReturnSale();
+});
+$('retFindBtn').addEventListener('click', () => findReturnSale());
+$('retRef').addEventListener('keydown', (e) => { if (e.key === 'Enter') findReturnSale(); });
+
+async function findReturnSale() {
+  const ref = $('retRef').value.trim();
+  if (!ref) return setStatus('retFindStatus', "Type the Ref no. from the customer's slip.", 'err');
+  setStatus('retFindStatus', 'Looking for the sale…');
+  $('retFindBtn').disabled = true;
+  try {
+    const sale = await withServerAuth(() => findSaleForReturn(ref));
+    setStatus('retFindStatus');
+    await showReturnSale(sale);
+  } catch (err) {
+    showReturnSale(null);
+    setStatus('retFindStatus', err.message, 'err');
+  } finally {
+    $('retFindBtn').disabled = false;
+  }
+}
+
+async function showReturnSale(sale) {
+  returnSale = sale;
+  setStatus('retStatus');
+  if (!sale) {
+    $('retSale').hidden = true;
+    return;
+  }
+  $('retDone').hidden = true;
+  const owes = sale.customer_owed == null ? null : Number(sale.customer_owed);
+  $('retFacts').innerHTML = [
+    ['Sale', `Ref ${sale.id.slice(0, 8).toUpperCase()} · ${fmtTime(sale.client_created_at)}`],
+    ['Sold by', sale.cashier?.full_name ?? '—'],
+    ['Paid', paymentLabel(sale)],
+    ...(owes == null ? [] : [['They owe now', peso(owes)]]),
+  ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  $('retLines').innerHTML = (sale.items ?? []).map((i) => {
+    const left = stillHere(i);
+    return `
+    <div class="return-line${left ? '' : ' is-muted'}" data-id="${esc(i.id)}">
+      <div class="return-line-main">
+        <strong>${esc(i.name_snapshot)}</strong>
+        <span class="muted">Bought ${esc(qty(i.quantity))} ${esc(i.unit ?? '')} · ${esc(peso(unitPrice(i)))} each${Number(i.returned) ? ` · ${esc(qty(i.returned))} back already` : ''}</span>
+      </div>
+      ${left ? `
+      <div class="stepper">
+        <button type="button" data-step="-1" aria-label="One less">${icon('minus')}</button>
+        <input type="text" inputmode="decimal" value="0" data-max="${left}" aria-label="How many ${esc(i.name_snapshot)} come back">
+        <button type="button" data-step="1" aria-label="One more">${icon('plus')}</button>
+      </div>
+      <div class="segmented segmented-sm" role="group" aria-label="Condition of ${esc(i.name_snapshot)}">
+        <button type="button" data-condition="good" class="active">Good</button>
+        <button type="button" data-condition="damaged">Damaged</button>
+      </div>` : '<span class="muted">All returned</span>'}
+    </div>`;
+  }).join('');
+  // Off their utang only for a credit sale; never more than they owe.
+  $('retCreditChoice').hidden = sale.payment_method !== 'credit' || owes == null;
+  document.querySelector('input[name="retRefund"][value="cash"]').checked = true;
+  $('retWhy').value = '';
+  const cashier = session.user?.role !== 'owner';
+  $('retApproval').hidden = !cashier;
+  if (cashier) await fillReturnOwners(); // before it shows, so nothing typed is reset
+  updateReturnTotal();
+  $('retSale').hidden = false;
+}
+
+async function fillReturnOwners() {
+  const owners = (await db.users.filter((u) => u.role === 'owner' && u.is_active !== false).toArray()).sort((a, b) => a.full_name.localeCompare(b.full_name));
+  $('retOwner').innerHTML = owners.map((u) => `<option value="${esc(u.id)}">${esc(u.full_name)}</option>`).join('');
+  $('retOwnerPin').value = $('retOwnerCode').value = '';
+  await showOwnerCodeField();
+}
+async function showOwnerCodeField() {
+  const owner = await db.users.get($('retOwner').value);
+  $('retOwnerCodeField').hidden = !owner?.totp_enabled;
+}
+$('retOwner').addEventListener('change', showOwnerCodeField);
+for (const id of ['retOwnerPin', 'retOwnerCode']) $(id).addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, ''); });
+
+// What comes back, line by line, as the server will take it
+function chosenLines() {
+  return [...$('retLines').querySelectorAll('.return-line[data-id]')].flatMap((row) => {
+    const input = row.querySelector('.stepper input');
+    const quantity = input ? Number(input.value) : 0;
+    if (!(quantity > 0)) return [];
+    const item = returnSale.items.find((i) => i.id === row.dataset.id);
+    return [{ item, quantity, condition: row.querySelector('[data-condition].active').dataset.condition }];
+  });
+}
+
+function updateReturnTotal() {
+  const lines = chosenLines();
+  const amount = round2(lines.reduce((t, l) => t + unitPrice(l.item) * l.quantity, 0));
+  const count = lines.reduce((t, l) => t + l.quantity, 0);
+  const refund = refundChoice();
+  $('retCashText').textContent = amount ? `${peso(amount)} from the drawer` : 'From the drawer';
+  $('retCreditText').textContent = amount ? `${peso(amount)} less to pay` : 'Less to pay';
+  $('retSubmitBtn').textContent = !count ? 'Take back'
+    : refund === 'exchange' ? `Take back ${qty(count)} · give the same again` : `Take back ${qty(count)} · ${refund === 'cash' ? 'give' : 'take off'} ${peso(amount)}`;
+}
+
+$('retLines').addEventListener('click', (e) => {
+  const step = e.target.closest('[data-step]');
+  const condition = e.target.closest('[data-condition]');
+  if (step) {
+    const input = step.parentElement.querySelector('input');
+    input.value = qty(Math.min(Number(input.dataset.max), Math.max(0, (Number(input.value) || 0) + Number(step.dataset.step))));
+  } else if (condition) {
+    condition.parentElement.querySelectorAll('[data-condition]').forEach((b) => b.classList.toggle('active', b === condition));
+  } else return;
+  updateReturnTotal();
+});
+$('retLines').addEventListener('input', (e) => {
+  if (!e.target.matches('.stepper input')) return;
+  const max = Number(e.target.dataset.max);
+  if (Number(e.target.value) > max) e.target.value = qty(max); // never more than is left to return
+  updateReturnTotal();
+});
+$('retRefund').addEventListener('change', updateReturnTotal);
+
+$('retSubmitBtn').addEventListener('click', async () => {
+  const lines = chosenLines();
+  const reason = $('retWhy').value.trim();
+  const refund = refundChoice();
+  const cashier = !$('retApproval').hidden;
+  if (!lines.length) return setStatus('retStatus', 'Choose how many of each item come back.', 'err');
+  if (reason.length < 3) return setStatus('retStatus', 'Write why it is coming back.', 'err');
+  if (cashier && $('retOwnerPin').value.length !== 6) return setStatus('retStatus', "An owner types their 6-digit password to approve.", 'err');
+  if (cashier && !$('retOwnerCodeField').hidden && $('retOwnerCode').value.length !== 6) return setStatus('retStatus', 'Enter the 6-digit code from the authenticator app.', 'err');
+
+  $('retSubmitBtn').disabled = true;
+  setStatus('retStatus', 'Taking it back…');
+  try {
+    const result = await withServerAuth(() => returnItems({
+      sale_id: returnSale.id, refund, reason, client_created_at: new Date().toISOString(),
+      lines: lines.map((l) => ({ id: crypto.randomUUID(), sale_item_id: l.item.id, quantity: l.quantity, condition: l.condition })),
+      ...(cashier ? { approver_id: $('retOwner').value, pin: $('retOwnerPin').value, code: $('retOwnerCode').value || null } : {}),
+    }));
+    lastReturn = { sale: returnSale, lines, refund, reason, amount: Number(result.amount), approver: result.approved_by?.full_name, at: new Date() };
+    const what = refund === 'cash' ? `Give the customer ${peso(result.amount)} from the drawer.`
+      : refund === 'credit' ? `${peso(result.amount)} came off what they owe${result.customer_owed == null ? '' : `; they owe ${peso(result.customer_owed)} now`}.`
+        : 'Give the customer the same item again.';
+    $('retDoneText').textContent = `Taken back. ${what}`;
+    showReturnSale(null);
+    $('retDone').hidden = false;
+    toast(`Return done. ${what}`);
+  } catch (err) {
+    setStatus('retStatus', err.message, 'err');
+    $('retOwnerPin').value = '';
+  } finally {
+    $('retSubmitBtn').disabled = false;
+  }
+});
+
+// The return slip: what came back and what the customer got, signed by both.
+$('retPrintBtn').addEventListener('click', () => {
+  const r = lastReturn;
+  if (!r) return;
+  printSlip({
+    title: 'Return slip',
+    facts: [
+      ['Date', fmtDateTime(r.at)],
+      ['Sale Ref no.', r.sale.id.slice(0, 8).toUpperCase()],
+      ['Taken back by', session.user?.full_name],
+      ['Approved by', r.approver],
+      ['Customer gets', r.refund === 'exchange' ? REFUND_NAMES.exchange : `${REFUND_NAMES[r.refund]}: ${peso(r.amount)}`],
+    ],
+    lines: r.lines.map((l) => ({ quantity: l.quantity, unit: l.item.unit, name: `${l.item.name_snapshot}${l.condition === 'damaged' ? ' (damaged)' : ''}` })),
+    checkLabel: 'In',
+    signatures: ['Received by', 'Customer'],
+    note: r.reason,
+    footer: 'RRC Merchandise',
+  });
+});
+$('retNextBtn').addEventListener('click', () => renderReturns());
+
+// The Sales screen's "Take items back": this screen, with that sale found.
+export function startReturn(saleId) {
+  pendingReturn = saleId;
+  $('navItems').querySelector('[data-view="returns"]')?.click();
+}
+
+// Without a slip (owners): pick the item; proof is a slip number or reason.
 let returnProduct = null;
 const returnPicker = productPicker('retProductSearch', 'retProductResults', (p) => {
   returnProduct = p;
   showSelected('retSelectedProduct', p);
 });
 
-export function renderReturns() {
+function resetNoSlip() {
   returnProduct = null;
   returnPicker.reset();
   showSelected('retSelectedProduct', null);
@@ -457,15 +702,15 @@ export function renderReturns() {
   const good = document.querySelector('input[name="retCondition"][value="good"]');
   good.checked = true;
   good.dispatchEvent(new Event('change', { bubbles: true })); // so the highlight follows
-  setStatus('retStatus');
+  setStatus('retNoSlipStatus');
 }
 
-$('retSubmitBtn').addEventListener('click', async () => {
+$('retNoSlipBtn').addEventListener('click', async () => {
   const quantity = Number($('retQuantity').value);
   const reason = $('retReason').value.trim();
-  if (!returnProduct) return setStatus('retStatus', 'Pick the item being returned.', 'err');
-  if (!(quantity > 0)) return setStatus('retStatus', 'Enter the quantity returned.', 'err');
-  if (reason.length < 3) return setStatus('retStatus', 'Write the invoice or slip number, or the reason. It is the proof for this return.', 'err');
+  if (!returnProduct) return setStatus('retNoSlipStatus', 'Pick the item being returned.', 'err');
+  if (!(quantity > 0)) return setStatus('retNoSlipStatus', 'Enter the quantity returned.', 'err');
+  if (reason.length < 3) return setStatus('retNoSlipStatus', 'Write the invoice or slip number, or the reason. It is the proof for this return.', 'err');
 
   const condition = document.querySelector('input[name="retCondition"]:checked').value;
   try {
@@ -474,9 +719,9 @@ $('retSubmitBtn').addEventListener('click', async () => {
       condition, reason, client_created_at: new Date().toISOString(),
     }));
     toast(`Return accepted: ${returnProduct.name} (${condition}).`);
-    renderReturns();
+    resetNoSlip();
   } catch (err) {
-    setStatus('retStatus', `Failed. ${err.message}`, 'err');
+    setStatus('retNoSlipStatus', `Failed. ${err.message}`, 'err');
   }
 });
 
@@ -684,7 +929,9 @@ const AUDIT_TEXT = {
   shift_close_discrepancy: (a, d) => `Cash ${Number(d.cash_discrepancy) < 0 ? 'short' : 'over'} by ${peso(Math.abs(Number(d.cash_discrepancy)))} at the end of ${a.subject ? `${a.subject}'s` : 'a'} shift`,
   admin_void: (a, d) => `Voided sale ${a.subject ?? ''} of ${peso(d.total_amount)}: “${d.reason ?? ''}”`,
   batch_oversold: (a, d) => `Sold ${qty(d.oversold_by)} more ${a.subject ?? 'of an item'} than the stock count showed`,
-  return_accepted: (a, d) => `Return accepted: ${qty(d.quantity_returned)} × ${a.subject ?? 'an item'} (${d.condition ?? ''})`,
+  return_accepted: (a, d) => `Return accepted: ${qty(d.quantity_returned)} × ${a.subject ?? 'an item'} (${d.condition ?? ''})${
+    d.refund_method === 'cash' ? ` · ${peso(d.refund_amount)} cash back` : d.refund_method === 'credit' ? ` · ${peso(d.refund_amount)} off their utang`
+      : d.refund_method === 'exchange' ? ' · exchanged' : ''}`,
   manual_stock_adjustment: (a, d) => `Couldn't take ${qty(d.short_by)} ${a.subject ?? 'of an item'} out of the ${d.location ?? 'store'}: not enough in stock`,
   timestamp_anomaly_clamped: (a) => `${a.entity_type === 'sale' ? `Sale ${a.subject ?? ''}` : `A delivery of ${a.subject ?? 'an item'}`} was dated in the future (a device's clock is wrong), so its date was corrected`,
   customer_anonymized: () => "A customer's name and phone number were removed on request",
@@ -720,7 +967,7 @@ const KIND = {
   sale_completed: 'sale', credit_payment_received: 'pay',
   void_requested: 'void', void_approved: 'void', void_rejected: 'void', void_cancelled: 'void', sale_voided: 'void',
   shift_started: 'shift', shift_ended: 'shift', login: 'shift', logout: 'shift', screen_locked: 'shift', session_resumed: 'shift',
-  price_changed: 'stock', stock_received: 'stock', stock_quantity_adjusted: 'stock', return_accepted: 'stock',
+  price_changed: 'stock', stock_received: 'stock', stock_quantity_adjusted: 'stock', return_accepted: 'stock', items_returned: 'void',
   item_added_to_catalog: 'stock', category_added: 'stock', item_details_updated: 'stock', item_archived: 'stock', item_restored: 'stock',
   staff_added: 'staff', staff_updated: 'staff', staff_deactivated: 'staff', staff_reactivated: 'staff', two_factor_enabled: 'staff', two_factor_disabled: 'staff',
 };

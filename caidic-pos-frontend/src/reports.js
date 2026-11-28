@@ -205,6 +205,14 @@ function draw() {
 
   $('reportVoided').hidden = !Number(t.voided_count);
   $('reportVoided').textContent = `Not counted above: ${sales(t.voided_count)} voided (${peso(t.voided_amount)}).`;
+  // Returns don't change the sales above (or the graphs); this says what went back.
+  const back = Number(t.returned_amount);
+  const exchanged = Number(t.exchanged_count);
+  $('reportReturned').hidden = !Number(t.returned_count);
+  $('reportReturned').textContent = [
+    back ? `Returns: ${peso(back)} given back (cash, or off their utang), so the sales kept come to ${peso(amount - back)}.` : 'Returns:',
+    exchanged ? `${count(exchanged)} item${exchanged === 1 ? ' was' : 's were'} exchanged for the same item.` : '',
+  ].join(' ').trim();
 
   drawSeries();
   drawItems();
@@ -422,6 +430,7 @@ $('reportDownloadBtn').addEventListener('click', () => {
     ['Credit collected', money(t.credit_collected)],
     ['New credit (utang)', money(t.credit_given)],
     ['Voided, not counted', money(t.voided_amount), sales(t.voided_count)],
+    ['Given back for returns', money(t.returned_amount), `${count(t.returned_count)} returned, ${count(t.exchanged_count)} exchanged`],
     [],
     [PERIODS[look(r)].chart, 'Amount', 'Sales', cap(beforeName(r))],
     ...r.series.map((b, i) => [when(b.at), money(b.amount), b.count, money(r.previous_series[i]?.amount)]),

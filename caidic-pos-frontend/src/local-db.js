@@ -51,6 +51,9 @@ db.version(4).stores({
   await outbox.where('status').equals('failed').modify({ status: 'pending', retry_count: 0, last_attempt_at: null });
 });
 
+// v5 keeps the returns taken at this till: cash given back leaves its drawer.
+db.version(5).stores({ sales_returns: 'id, shift_id' });
+
 export async function getSyncMeta(key, fallback = null) {
   const row = await db.sync_meta.get(key);
   return row ? row.value : fallback;

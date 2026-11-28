@@ -6,9 +6,10 @@ kept and improved (ISO 9001).
 ## The service
 
 **RRC Merchandise POS:** the store's register and back office. Cashiers sell
-(cash, GCash / PayMaya, credit), take credit payments and work the pick
-lists. Owners also manage stock, sales, shifts, returns, staff and the Audit
-log. It runs during store hours on the store's devices, and works offline.
+(cash, GCash / PayMaya, credit), take credit payments, work the pick lists,
+and take back items from a sale with an owner's OK. Owners also manage stock,
+sales, shifts, staff and the Audit log. It runs during store hours on the
+store's devices, and works offline (returns need the internet).
 
 It has three parts: the app (published on GitHub Pages), the database and
 server functions (Supabase), and the devices.

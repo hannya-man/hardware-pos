@@ -544,7 +544,9 @@ begin
     select coalesce(jsonb_agg(jsonb_build_object(
         'id', i.id, 'sale_id', i.sale_id, 'name_snapshot', i.name_snapshot, 'quantity', i.quantity,
         'unit', coalesce(i.unit_snapshot, p.unit),
-        'unit_price_snapshot', i.unit_price_snapshot, 'line_total', i.line_total) order by i.seq), '[]'::jsonb)
+        'unit_price_snapshot', i.unit_price_snapshot, 'line_total', i.line_total,
+        'returned', coalesce((select sum(r.quantity_returned) from public.sales_returns r where r.original_sale_item_id = i.id), 0))
+      order by i.seq), '[]'::jsonb)
     from public.sale_items i left join public.products p on p.id = i.product_id
     where i.sale_id = p_sale_id);
 end $$;
@@ -560,13 +562,19 @@ $$;
 
 -- What's still unpaid on completed credit sales, minus everything paid back
 -- since. A voided sale drops out on its own.
+-- Returns taken off what they owe count too. plpgsql, not sql: refund_method
+-- comes from a later migration file, which deploys apply after this one.
 create or replace function pos.customer_owed(p_customer uuid) returns numeric
-language sql stable set search_path = '' as $$
-  select round(
+language plpgsql stable set search_path = '' as $$
+begin
+  return round(
     coalesce((select sum(s.total_amount - coalesce(s.amount_paid, 0)) from public.sales s
               where s.customer_id = p_customer and s.payment_method = 'credit' and s.status = 'completed'), 0)
-    - coalesce((select sum(p.amount) from public.credit_payments p where p.customer_id = p_customer), 0), 2)
-$$;
+    - coalesce((select sum(p.amount) from public.credit_payments p where p.customer_id = p_customer), 0)
+    - coalesce((select sum(r.refund_amount) from public.sales_returns r
+                join public.sale_items i on i.id = r.original_sale_item_id join public.sales s on s.id = i.sale_id
+                where s.customer_id = p_customer and s.status = 'completed' and r.refund_method = 'credit'), 0), 2);
+end $$;
 
 -- A pick list with who sent it, who picked it up, and its sale.
 create or replace function pos.material_request_json(p_request public.material_requests) returns jsonb
@@ -676,6 +684,16 @@ begin
   return v_request;
 end $$;
 
+-- A sale some items of were returned can't be voided: the void would put
+-- those back in stock a second time, and refund them twice.
+create or replace function pos.refuse_void_after_return(p_sale uuid) returns void
+language plpgsql set search_path = '' as $$
+begin
+  if exists (select 1 from public.sales_returns r join public.sale_items i on i.id = r.original_sale_item_id where i.sale_id = p_sale) then
+    perform pos.fail(422, 'Items from this sale were already returned, so it can''t be voided. Take the rest back as a return instead.');
+  end if;
+end $$;
+
 -- Puts the stock back (an offsetting void_restock movement per original sale
 -- movement, into the same batches), closes what was still on order, cancels
 -- the sale's pick list, and records who asked and who agreed. The stock that
@@ -691,6 +709,7 @@ begin
   if not found or v_sale.status <> 'completed' then
     perform pos.fail(422, 'This sale is no longer a completed sale.');
   end if;
+  perform pos.refuse_void_after_return(v_sale.id);
   -- Before any stock moves, like pos.fill_orders: an order can't be filled meanwhile.
   perform 1 from public.products p where p.id in (select i.product_id from public.sale_items i where i.sale_id = v_sale.id)
   order by p.id for update;
@@ -2055,6 +2074,14 @@ begin
              i.quantity * coalesce(i.cost_snapshot, p.cost_price) as cost
       from public.sale_items i join sold s on s.id = i.sale_id
       left join public.products p on p.id = i.product_id
+    ), back as (
+      -- Returns from a sale taken in the period (from that person's sales,
+      -- for one person), with the cost of what came back.
+      select r.refund_method, r.refund_amount, r.quantity_returned * coalesce(i.cost_snapshot, p.cost_price) as cost
+      from public.sales_returns r join public.sale_items i on i.id = r.original_sale_item_id
+      join public.sales s on s.id = i.sale_id left join public.products p on p.id = i.product_id
+      where r.refund_method is not null and r.client_created_at >= v_start and r.client_created_at < v_end
+        and (v_cashier is null or s.cashier_id = v_cashier)
     )
     select jsonb_build_object(
       'period', v_unit,
@@ -2072,9 +2099,15 @@ begin
       'totals', jsonb_build_object(
         'amount', (select coalesce(sum(s.total_amount), 0) from sold s),
         'count', (select count(*) from sold),
-        -- Profit over the lines whose cost is known, and what those lines sold for.
-        'profit', (select coalesce(sum(l.line_total - l.cost), 0) from lines l where l.cost is not null),
-        'costed_amount', (select coalesce(sum(l.line_total), 0) from lines l where l.cost is not null),
+        -- Profit over the lines whose cost is known, and what those lines sold
+        -- for, less what was given back for them (an exchange gives back nothing).
+        'profit', (select coalesce(sum(l.line_total - l.cost), 0) from lines l where l.cost is not null)
+                  - (select coalesce(sum(b.refund_amount - b.cost), 0) from back b where b.cost is not null and b.refund_method <> 'exchange'),
+        'costed_amount', (select coalesce(sum(l.line_total), 0) from lines l where l.cost is not null)
+                         - (select coalesce(sum(b.refund_amount), 0) from back b where b.cost is not null and b.refund_method <> 'exchange'),
+        'returned_amount', (select coalesce(sum(b.refund_amount), 0) from back b),
+        'returned_count', (select count(*) from back b),
+        'exchanged_count', (select count(*) from back b where b.refund_method = 'exchange'),
         'previous_amount', (select coalesce(sum(s.total_amount), 0) from public.sales s
                             where s.status = 'completed' and s.client_created_at >= v_before and s.client_created_at < v_before_end
                               and (v_cashier is null or s.cashier_id = v_cashier)),
@@ -2203,6 +2236,11 @@ begin
                    select jsonb_build_object('id', c.id, 'name', c.name) from public.customers c where c.id = p.customer_id))
                  order by p.client_created_at), '[]'::jsonb)
                  from public.credit_payments p where p.shift_id = v_shift.id),
+    -- Returns taken during it: cash given back left the drawer.
+    'returns', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'product_name', p.name, 'quantity', r.quantity_returned,
+                  'condition', r.condition, 'refund_method', r.refund_method, 'refund_amount', r.refund_amount,
+                  'client_created_at', r.client_created_at) order by r.client_created_at), '[]'::jsonb)
+                from public.sales_returns r left join public.products p on p.id = r.product_id where r.shift_id = v_shift.id),
     'activity', (select coalesce(jsonb_agg(jsonb_build_object(
                    'id', a.id, 'event_type', a.event_type, 'entity_type', a.entity_type, 'entity_id', a.entity_id,
                    'details', a.details, 'ip_address', a.ip_address, 'client_created_at', a.client_created_at)
@@ -2262,29 +2300,208 @@ begin
   end if;
   v_when := coalesce(v_when, now());
 
-  insert into public.sales_returns (id, original_sale_item_id, product_id, quantity_returned, condition, processed_by, reason, client_created_at)
-  values (v_id, v_item, v_product.id, v_quantity, v_condition, v_user.id, v_reason, v_when)
-  returning * into v_return;
-
-  insert into public.stock_batches (product_id, location, received_at, qty_received, qty_good_remaining, qty_damaged,
-    source, reference_id, created_by, client_created_at)
-  values (v_product.id, 'store', now(), v_quantity,
-          case when v_condition = 'good' then v_quantity else 0 end,
-          case when v_condition = 'damaged' then v_quantity else 0 end,
-          'return_accepted', v_return.id, v_user.id, v_when);
+  v_return := pos.take_back(auth, v_user.id, v_user.id, v_id, v_item, v_product.id, v_quantity, v_condition, v_reason, v_when);
   perform pos.fill_orders(v_product.id);
-
-  insert into public.audit_logs (terminal_id, actor_id, approver_id, action_type, entity_type, entity_id, details, client_created_at)
-  values (coalesce(nullif(auth ->> 'terminal_id', ''), 'unknown'), v_user.id, v_user.id, 'return_accepted', 'sales_return', v_return.id,
-          jsonb_strip_nulls(jsonb_build_object(
-            'id', v_return.id, 'original_sale_item_id', v_item, 'product_id', v_product.id, 'quantity_returned', v_quantity,
-            'condition', v_condition, 'reason', v_reason, 'client_created_at', v_when, 'processed_by', v_user.id)),
-          v_when);
 
   perform pos.record_activity(auth, v_user.id, 'return_accepted', 'sales_return', v_return.id,
     jsonb_build_object('product_name', v_product.name, 'quantity', v_quantity, 'condition', v_condition));
 
   return to_jsonb(v_return);
+end $$;
+
+-- Takes an item back: the return, its stock (good goes back on sale at the
+-- back of the FIFO queue, damaged is kept apart, never sold), and its Audit
+-- log entry with who approved it. The caller fills waiting orders after.
+create or replace function pos.take_back(
+  p_auth jsonb, p_user uuid, p_approver uuid, p_id uuid, p_item uuid, p_product uuid, p_quantity numeric,
+  p_condition text, p_reason text, p_when timestamptz, p_refund text default null, p_amount numeric default 0
+) returns public.sales_returns
+language plpgsql set search_path = '' as $$
+declare
+  v_return public.sales_returns;
+  v_shift uuid := (select sh.id from public.shift_logs sh where sh.id = pos.uuid_or_null(p_auth ->> 'shift_id'));
+begin
+  insert into public.sales_returns (id, original_sale_item_id, product_id, quantity_returned, condition, processed_by, reason,
+    client_created_at, refund_method, refund_amount, approved_by, shift_id, terminal_id)
+  values (p_id, p_item, p_product, p_quantity, p_condition, p_user, p_reason, p_when, p_refund, coalesce(p_amount, 0), p_approver,
+          v_shift, nullif(p_auth ->> 'terminal_id', ''))
+  returning * into v_return;
+
+  insert into public.stock_batches (product_id, location, received_at, qty_received, qty_good_remaining, qty_damaged,
+    source, reference_id, created_by, client_created_at)
+  values (p_product, 'store', now(), p_quantity,
+          case when p_condition = 'good' then p_quantity else 0 end,
+          case when p_condition = 'damaged' then p_quantity else 0 end,
+          'return_accepted', v_return.id, p_user, p_when);
+
+  insert into public.audit_logs (terminal_id, actor_id, approver_id, action_type, entity_type, entity_id, details, client_created_at)
+  values (coalesce(nullif(p_auth ->> 'terminal_id', ''), 'unknown'), p_user, p_approver, 'return_accepted', 'sales_return', v_return.id,
+          jsonb_strip_nulls(jsonb_build_object(
+            'id', v_return.id, 'original_sale_item_id', p_item, 'product_id', p_product, 'quantity_returned', p_quantity,
+            'condition', p_condition, 'reason', p_reason, 'client_created_at', p_when, 'processed_by', p_user,
+            'refund_method', p_refund, 'refund_amount', nullif(coalesce(p_amount, 0), 0))),
+          p_when);
+  return v_return;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- A customer returns items from a sale (anyone signed in; a cashier needs an
+-- owner's OK). Needs the internet: the server checks what is left to return.
+-- ---------------------------------------------------------------------------
+
+-- args: { ref }: the Ref no. on the customer's slip (the start of the sale's
+-- id) or the whole id. The sale with its lines (each with how many came back
+-- already), and what a credit customer owes now.
+create or replace function public.pos_return_find(auth jsonb, args jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = '' set timezone = 'UTC' as $$
+declare
+  v_ref text := lower(regexp_replace(coalesce(args ->> 'ref', ''), '[^0-9a-fA-F-]', '', 'g'));
+  v_count integer;
+  v_sale public.sales;
+begin
+  perform pos.require_user(auth);
+  if length(replace(v_ref, '-', '')) < 6 then
+    perform pos.fail(422, 'Type the Ref no. from the customer''s slip (8 letters and numbers).');
+  end if;
+  select count(*) into v_count from public.sales s where s.id::text like v_ref || '%';
+  if v_count = 0 then
+    perform pos.fail(404, 'No sale has that Ref no. Check the slip; a sale made offline reaches the server once its till is online.');
+  elsif v_count > 1 then
+    perform pos.fail(422, 'More than one sale starts with that. Type the whole Ref no.');
+  end if;
+  select * into v_sale from public.sales s where s.id::text like v_ref || '%';
+  if v_sale.status <> 'completed' then
+    perform pos.fail(422, 'That sale was voided, so there is nothing to return.');
+  end if;
+  return pos.sale_json(v_sale) || jsonb_build_object(
+    'customer_owed', case when v_sale.customer_id is not null then pos.customer_owed(v_sale.customer_id) end);
+end $$;
+
+-- args: { sale_id, refund: cash | credit | exchange, reason, lines: [{ id,
+-- sale_item_id, quantity, condition }], client_created_at, approver_id?,
+-- pin?, code? }. Items from one sale come back (each line's id makes a resend
+-- harmless). The customer gets cash from the drawer, the amount off what
+-- they owe (credit sales, up to what they owe), or the same item again (an
+-- exchange: it goes out like a sale, waiting on order if there's none). A
+-- refund is what the line sold for, per unit. A cashier needs an owner's OK:
+-- the owner picks their name and types their password (and code) at the till.
+create or replace function public.pos_return_sale(auth jsonb, args jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = '' set timezone = 'UTC' as $$
+declare
+  v_user public.users;
+  v_approver public.users;
+  v_problem text;
+  v_sale public.sales;
+  v_refund text := args ->> 'refund';
+  v_reason text := btrim(coalesce(args ->> 'reason', ''));
+  v_when timestamptz;
+  v_line jsonb;
+  v_item public.sale_items;
+  v_id uuid;
+  v_qty numeric;
+  v_condition text;
+  v_left numeric;
+  v_amount numeric;
+  v_total numeric := 0;
+  v_owed numeric;
+  v_returns jsonb := '[]'::jsonb;
+begin
+  v_user := pos.require_user(auth);
+  if jsonb_typeof(args -> 'lines') is distinct from 'array' or jsonb_array_length(args -> 'lines') = 0 then
+    perform pos.fail(422, 'Choose what is coming back.');
+  end if;
+  -- Sent again after a lost answer: it was done the first time.
+  if exists (select 1 from public.sales_returns r where r.id = pos.uuid_or_null(args -> 'lines' -> 0 ->> 'id')) then
+    return jsonb_build_object('already_done', true, 'returns', (
+      select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) from public.sales_returns r
+      where r.id in (select pos.uuid_or_null(l ->> 'id') from jsonb_array_elements(args -> 'lines') l)));
+  end if;
+
+  select * into v_sale from public.sales s where s.id = pos.arg_uuid(args, 'sale_id', 'The sale') for update;
+  if not found then
+    perform pos.fail(404, 'That sale isn''t on the server.');
+  end if;
+  if v_sale.status <> 'completed' then
+    perform pos.fail(422, 'That sale was voided, so there is nothing to return.');
+  end if;
+  if v_refund is null or v_refund not in ('cash', 'credit', 'exchange') then
+    perform pos.fail(422, 'Choose what the customer gets back.');
+  end if;
+  if v_refund = 'credit' and (v_sale.payment_method <> 'credit' or v_sale.customer_id is null) then
+    perform pos.fail(422, 'Only a credit (utang) sale can come off what the customer owes.');
+  end if;
+  if length(v_reason) < 3 or length(v_reason) > 255 then
+    perform pos.fail(422, 'Write why it is coming back.');
+  end if;
+  v_when := least(coalesce(pos.arg_time(args, 'client_created_at', 'The time'), now()), now());
+  v_owed := case when v_refund = 'credit' then pos.customer_owed(v_sale.customer_id) end;
+
+  -- A cashier needs an owner's OK. Checked before anything is saved, so a
+  -- wrong password (or code) still counts toward the lock.
+  if v_user.role = 'owner' then
+    v_approver := v_user;
+  else
+    select * into v_approver from public.users u
+    where u.id = pos.uuid_or_null(args ->> 'approver_id') and u.role = 'owner' and u.is_active;
+    if not found then
+      perform pos.fail(422, 'An owner has to approve a return. Choose the owner.');
+    end if;
+    v_problem := pos.check_pin(v_approver.id, coalesce(args ->> 'pin', ''), auth, args ->> 'code');
+    if v_problem is not null then
+      perform set_config('response.status', '422', true);
+      return jsonb_build_object('message', v_problem);
+    end if;
+  end if;
+
+  -- Before any stock moves, in one order, like pos.fill_orders.
+  perform 1 from public.products p where p.id in (select i.product_id from public.sale_items i where i.sale_id = v_sale.id)
+  order by p.id for update;
+
+  for v_line in select l from jsonb_array_elements(args -> 'lines') l loop
+    v_id := pos.uuid_or_null(v_line ->> 'id');
+    if v_id is null then
+      perform pos.fail(422, 'Each line needs an id.');
+    end if;
+    select * into v_item from public.sale_items i where i.id = pos.uuid_or_null(v_line ->> 'sale_item_id') and i.sale_id = v_sale.id;
+    if not found then
+      perform pos.fail(422, 'That item isn''t on this sale.');
+    end if;
+    v_qty := round(pos.arg_number(v_line, 'quantity', 'How many are coming back', 0.001), 3);
+    v_condition := v_line ->> 'condition';
+    if v_qty is null then
+      perform pos.fail(422, 'Enter how many are coming back.');
+    end if;
+    if v_condition is null or v_condition not in ('good', 'damaged') then
+      perform pos.fail(422, 'Say whether each item is good or damaged.');
+    end if;
+    v_left := v_item.quantity - coalesce((select sum(r.quantity_returned) from public.sales_returns r where r.original_sale_item_id = v_item.id), 0);
+    if v_qty > v_left then
+      perform pos.fail(422, format('Only %s of %s can still come back.', trim_scale(greatest(v_left, 0)), v_item.name_snapshot));
+    end if;
+    v_amount := case when v_refund = 'exchange' then 0 else round(v_item.line_total / v_item.quantity * v_qty, 2) end;
+    v_returns := v_returns || to_jsonb(pos.take_back(auth, v_user.id, v_approver.id, v_id, v_item.id, v_item.product_id, v_qty,
+      v_condition, v_reason, v_when, v_refund, v_amount));
+    if v_refund = 'exchange' then
+      -- The same item goes out again, from the oldest stock (or on order).
+      insert into public.stock_movements (product_id, batch_id, delta, reason, reference_id, actor_id, note, client_created_at)
+      values (v_item.product_id, null, -v_qty, 'on_order', v_id, v_user.id, 'Exchanged for the same item', v_when);
+    end if;
+    perform pos.fill_orders(v_item.product_id);
+    v_total := v_total + v_amount;
+  end loop;
+
+  if v_refund = 'credit' and v_total > v_owed + 0.005 then
+    perform pos.fail(422, format('They owe only %s now, less than the %s coming back. Give it back as cash instead.',
+      to_char(v_owed, 'FM₱999,999,990.00'), to_char(v_total, 'FM₱999,999,990.00')));
+  end if;
+
+  perform pos.record_activity(auth, v_user.id, 'items_returned', 'sale', v_sale.id, jsonb_build_object(
+    'sale_ref', upper(left(v_sale.id::text, 8)), 'item_count', jsonb_array_length(v_returns), 'refund', v_refund,
+    'amount', v_total, 'approved_by', v_approver.full_name));
+
+  return jsonb_build_object('returns', v_returns, 'refund', v_refund, 'amount', v_total,
+    'approved_by', pos.user_brief(v_approver.id),
+    'customer_owed', case when v_sale.customer_id is not null then pos.customer_owed(v_sale.customer_id) end);
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -2344,6 +2561,7 @@ begin
   if v_sale.status <> 'completed' then
     perform pos.fail(422, 'Only a completed sale can be voided.');
   end if;
+  perform pos.refuse_void_after_return(v_sale.id);
   if (select count(*) from public.users u where u.role = 'owner' and u.is_active) < 2 then
     perform pos.fail(422, 'A void needs two owners to approve it, and this store has only one owner account. Add the other owner in Supabase first (see DEPLOY.md).');
   end if;

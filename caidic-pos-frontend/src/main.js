@@ -45,6 +45,8 @@ const NAV = [
       help: 'Customers who bought on credit and how much each one still owes. Record a payment when they pay. If they hand over more cash than they owe, the balance is paid off and the change to give back is shown.' },
     { key: 'materialRequests', label: 'Pick lists', icon: 'clipboard', roles: EVERYONE, render: renderMaterialRequests,
       help: 'What the stockroom has to get ready. Every sale shows up here on its own, with the Ref no. from its slip. Tap Print for a pick slip to work from, and Mark picked up once the customer has the items. Items marked waiting for stock were sold on order: hand them over when the stock arrives. You can also send a list without charging, for a big order or a delivery.' },
+    { key: 'returns', label: 'Returns', icon: 'undo', roles: EVERYONE, render: renderReturns,
+      help: "A customer brings items back. Type the Ref no. from their slip (or pick one of this till's sales today), say how many of each come back and whether they're good or damaged, and what the customer gets: cash back, the amount off their utang, or the same item again. A cashier needs an owner to approve with their password. Good items go back on sale; damaged ones are kept apart. Needs the internet." },
   ] },
   { section: 'Store', items: [
     { key: 'stock', label: 'Stock', icon: 'box', roles: OWNER, render: renderStock,
@@ -55,8 +57,6 @@ const NAV = [
       help: 'What sold and for how much in a day, week, month, or year: the best sellers, how customers paid, sales by category and by staff, and the busiest hours. The arrows go back to earlier ones. Download saves it all as a spreadsheet.' },
     { key: 'shifts', label: 'Shifts', icon: 'clock', roles: OWNER, render: renderShifts,
       help: 'When each person clocked in and out, what they sold, any cash difference, and everything they did. Tap a shift to see its timeline.' },
-    { key: 'returns', label: 'Returns', icon: 'undo', roles: OWNER, render: renderReturns,
-      help: 'Accept an item a customer brings back. An invoice or slip number, or a reason, is needed as proof.' },
     { key: 'staff', label: 'Staff', icon: 'users', roles: OWNER, render: renderStaff,
       help: 'Add staff, change a name, role, or password, and turn on two-factor login for owners.' },
     { key: 'audit', label: 'Audit log', icon: 'shield', roles: OWNER, render: renderAudit,

@@ -358,17 +358,30 @@ export async function openShift({ cashier_id, opening_cash }) {
 }
 
 // The cash that should be in the drawer: what it started with, plus cash
-// sales, down payments on credit sales, and cash credit payments taken.
+// sales, down payments on credit sales, and cash credit payments taken, less
+// cash given back for returns.
 export async function shiftCash(shift_id) {
   const shift = await db.shift_logs.get(shift_id);
   const sales = await db.sales.where('shift_id').equals(shift_id).filter((s) => s.status === 'completed').toArray();
   const payments = await db.credit_payments.where('shift_id').equals(shift_id).toArray();
+  const returns = await db.sales_returns.where('shift_id').equals(shift_id).toArray();
 
   const cashIn = round2(
     sales.reduce((sum, s) => sum + (s.payment_method === 'cash' ? s.total_amount : s.payment_method === 'credit' ? s.amount_paid ?? 0 : 0), 0)
     + payments.reduce((sum, p) => sum + (p.payment_method === 'cash' ? p.amount : 0), 0),
   );
-  return { opening: shift.opening_cash ?? 0, cashIn, expected: round2((shift.opening_cash ?? 0) + cashIn), salesCount: sales.length };
+  const cashOut = round2(returns.reduce((sum, r) => sum + (r.refund_method === 'cash' ? Number(r.refund_amount) : 0), 0));
+  return { opening: shift.opening_cash ?? 0, cashIn, cashOut, expected: round2((shift.opening_cash ?? 0) + cashIn - cashOut), salesCount: sales.length };
+}
+
+// Returns, online only: the server checks what is left of the sale to return.
+// What it took back is kept here too, for this till's drawer count.
+export const findSaleForReturn = (ref) => rpc('pos_return_find', { ref });
+export async function returnItems(args) {
+  await flushOutbox().catch(() => {}); // the shift this happens in, on the server first
+  const result = await rpc('pos_return_sale', args);
+  if (result?.returns?.length) await db.sales_returns.bulkPut(result.returns);
+  return result;
 }
 
 // Clock-out. counted_cash is the person's own blind count of the drawer;

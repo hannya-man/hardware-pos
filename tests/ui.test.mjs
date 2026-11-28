@@ -172,7 +172,7 @@ try {
   await answer('500');
   await waitFor('the Sell screen', () => !$('appShell').hidden && !$('viewBilling').hidden && $('navItems').querySelector('[data-view]'));
   const cashierMenu = [...$('navItems').querySelectorAll('[data-view]')].map((b) => b.dataset.view).join();
-  check('cashier sees only the cashier menu', cashierMenu === 'billing,credit,materialRequests', cashierMenu);
+  check('cashier sees only the cashier menu, Returns included', cashierMenu === 'billing,credit,materialRequests,returns', cashierMenu);
 
   // The customer's screen (customer.js) listens on the same channel; it opens
   // in a window of its own from the order's monitor button.
@@ -298,6 +298,46 @@ try {
   check('...only what was owed is recorded, with the change noted', Math.abs(paidOff.amount - stillOwed) < 0.005 && paidOff.note.includes('change ₱500.00'), paidOff);
   check('...the balance is paid off', Math.abs(Number((await one(`select pos.customer_owed($1) as o`, [juanId])).o)) < 0.005);
   check('...and the change is said', toasts().includes('Change: ₱500.00'), toasts());
+
+  // A customer brings an item back: Ana finds the cash sale by its slip's Ref
+  // no., takes one back for cash with an owner's OK (Rosa types her password
+  // at this till), prints the return slip, and the drawer expects that much less.
+  const money = (n) => new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(n);
+  const bought = await one(`select s.id, s.shift_id, i.id as item, i.quantity::float q, i.line_total::float t from public.sales s
+    join public.sale_items i on i.sale_id = s.id where s.payment_method = 'cash' order by i.quantity desc limit 1`);
+  const drawerBefore = (await appSync.shiftCash(bought.shift_id)).expected;
+  await openScreen('returns');
+  check('a cashier takes items back from a sale, but not without a slip', !$('viewReturns').hidden && $('retNoSlip').hidden);
+  await waitFor("this till's sales today, to pick from", () => $('retRecentList').querySelectorAll('[data-ref]').length >= 2);
+  type($('retRef'), bought.id.slice(0, 8));
+  $('retFindBtn').click();
+  await waitFor('the sale and its lines', () => !$('retSale').hidden && $('retLines').querySelectorAll('.return-line').length === 2);
+  check("...a cash sale can't come off utang, and a cashier needs an owner's OK", $('retCreditChoice').hidden && !$('retApproval').hidden);
+  const backRow = $('retLines').querySelector(`[data-id="${bought.item}"]`);
+  for (let n = 0; n < 3; n++) backRow.querySelector('[data-step="1"]').click();
+  check('...no more than was bought', backRow.querySelector('.stepper input').value === '2', backRow.querySelector('.stepper input').value);
+  backRow.querySelector('[data-step="-1"]').click();
+  const each = bought.t / bought.q;
+  check('...the button says what happens', $('retSubmitBtn').textContent === `Take back 1 · give ${money(each)}`, $('retSubmitBtn').textContent);
+  type($('retWhy'), 'Wrong size');
+  type($('retOwner'), rosaId);
+  type($('retOwnerPin'), '000000');
+  $('retSubmitBtn').click();
+  await waitFor('a wrong owner password refused', () => $('retStatus').classList.contains('err') && !$('retSubmitBtn').disabled);
+  check('...and nothing taken back', (await one(`select count(*)::int n from public.sales_returns`)).n === 0, $('retStatus').textContent);
+  type($('retOwnerPin'), '111111');
+  $('retSubmitBtn').click();
+  await waitFor('the return done', () => !$('retDone').hidden);
+  const back = await one(`select refund_method, refund_amount::float a, approved_by, processed_by from public.sales_returns where original_sale_item_id = $1`, [bought.item]);
+  check('...cash back, approved by Rosa, taken by Ana', back?.refund_method === 'cash' && Math.abs(back.a - each) < 0.005
+    && back.approved_by === rosaId && back.processed_by === anaId && $('retDoneText').textContent.includes(`Give the customer ${money(each)}`), back);
+  check('...and the drawer should hold that much less', Math.abs((await appSync.shiftCash(bought.shift_id)).expected - (drawerBefore - each)) < 0.005);
+  $('retPrintBtn').click();
+  check('the return slip prints, with who approved it', doc.body.dataset.print === 'slipPrintArea' && $('slipDoc').textContent === 'Return slip'
+    && $('slipMeta').textContent.includes('Rosa Cruz') && $('slipMeta').textContent.includes(`Cash back: ${money(each)}`), $('slipMeta').textContent);
+  window.dispatchEvent(new window.Event('afterprint'));
+  $('retNextBtn').click();
+  await waitFor('ready for the next one', () => $('retDone').hidden && $('retSale').hidden && $('retRef').value === '');
 
   // A screen still loading when its person signs out (a slow connection)
   // must not ask whoever comes next for that person's password.
@@ -562,12 +602,17 @@ try {
   const reportCsv = await downloads.at(-1).text();
   check('sales report: downloaded with revenue by SKU, formulas defused', reportCsv.startsWith('"Sales report","This month: ')
     && reportCsv.includes('"SKU","Item","Units sold","Unit","Revenue"') && reportCsv.includes('"\'=HYPERLINK(') && !reportCsv.includes('"=HYPERLINK('), reportCsv.slice(0, 300));
-  // Profit: only the item with a cost price counts
-  const profit = await one(`select coalesce(sum(i.line_total - i.quantity * coalesce(i.cost_snapshot, p.cost_price)), 0)::float as amount
-    from public.sale_items i join public.sales s on s.id = i.sale_id join public.products p on p.id = i.product_id
-    where s.status = 'completed' and p.cost_price is not null and s.${since('month')}`);
+  // Profit: only the item with a cost price counts, less what came back for money
+  const profit = await one(`select (select coalesce(sum(i.line_total - i.quantity * coalesce(i.cost_snapshot, p.cost_price)), 0)
+      from public.sale_items i join public.sales s on s.id = i.sale_id join public.products p on p.id = i.product_id
+      where s.status = 'completed' and p.cost_price is not null and s.${since('month')})
+    - (select coalesce(sum(r.refund_amount - r.quantity_returned * coalesce(i.cost_snapshot, p.cost_price)), 0)
+      from public.sales_returns r join public.sale_items i on i.id = r.original_sale_item_id join public.products p on p.id = i.product_id
+      where r.refund_method in ('cash', 'credit') and p.cost_price is not null and r.${since('month')})::float as amount`);
   check('sales report: the profit on items with a cost price, with its margin', profit.amount > 0 && $('reportProfit').textContent === pesoText(profit.amount)
     && /% margin on the/.test($('reportProfitSub').textContent), [$('reportProfit').textContent, $('reportProfitSub').textContent, profit]);
+  check('sales report: what was given back for returns, said apart', !$('reportReturned').hidden
+    && $('reportReturned').textContent.startsWith('Returns: ') && $('reportReturned').textContent.includes('given back'), $('reportReturned').textContent);
   const noCost = skuRows().filter((tr) => tr.children[5].textContent === '—').length;
   type($('reportSkuSearch'), 'adh-001');
   check('...beside that item in Revenue by item; the rest have none', skuRows()[0]?.children[5].textContent.includes('margin') && noCost > 0,
