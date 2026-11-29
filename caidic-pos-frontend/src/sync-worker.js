@@ -74,8 +74,10 @@ async function rpc(fn, args = {}, { mode = 'user' } = {}) {
       method: 'POST', headers: HEADERS, body: JSON.stringify({ auth, args }), signal: AbortSignal.timeout(15_000),
     });
   } catch (err) {
+    serverAnswered(false);
     throw Object.assign(new Error(`Could not reach the server (${err.message}). Check the internet connection.`), { offline: true });
   }
+  serverAnswered(res.status < 500); // any answer from the server means the internet works
 
   const text = await res.text();
   let body = null;
@@ -466,12 +468,13 @@ export const fetchActivity = (params) => rpc('pos_activity', filters(params));
 // ---------------------------------------------------------------------------
 
 // Whether Supabase answers at all. A project that's paused or failing (5xx)
-// counts as offline; a network failure throws.
+// counts as offline; a network failure throws. Slow store internet can take
+// several seconds to answer the first time, so it gets 10.
 async function isServerReachable() {
   if (!serverConfigured) return false;
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/pos_ping`, {
-      method: 'POST', headers: HEADERS, body: '{}', signal: AbortSignal.timeout(4000),
+      method: 'POST', headers: HEADERS, body: '{}', signal: AbortSignal.timeout(10_000),
     });
     return res.status < 500;
   } catch {
@@ -601,6 +604,11 @@ export async function pullCatalog({ fresh = false } = {}) {
 
 export const forceFullSync = () => pullCatalog({ fresh: true });
 
+// Online or offline, from the ping and from every other call to the server:
+// an answer means online (so Sync now working shows as Online at once), a
+// connection that fails means offline. Set by startSyncWorker.
+let serverAnswered = () => {};
+
 export function startSyncWorker({ onStatusChange, onNeedsProvisioning, onUnsynced: reportTo } = {}) {
   let online = null;
   onUnsynced = reportTo ?? null;
@@ -609,21 +617,22 @@ export function startSyncWorker({ onStatusChange, onNeedsProvisioning, onUnsynce
   // A key the server stopped taking shows up here too, with nothing waiting to be sent.
   const pull = () => pullCatalog().then((ok) => { if (ok === false) onNeedsProvisioning?.(); }, () => {});
 
-  const recheck = async () => {
-    const now = await isServerReachable();
+  serverAnswered = (now) => {
     if (now === online) return;
     online = now;
     onStatusChange?.(online);
-    if (online) {
-      await flushOutbox({ onNeedsProvisioning });
-      await pull();
-    }
+    if (online) flushOutbox({ onNeedsProvisioning }).then(pull, pull);
   };
+  const recheck = async () => serverAnswered(await isServerReachable());
 
   window.addEventListener('online', recheck);
-  window.addEventListener('offline', () => { online = false; onStatusChange?.(false); });
-  setInterval(recheck, 20_000);
-  recheck();
+  window.addEventListener('offline', () => serverAnswered(false));
+  // Every 20 seconds; while offline every 5, so it's back as soon as the internet is.
+  const loop = async () => {
+    await recheck();
+    setTimeout(loop, online ? 20_000 : 5_000);
+  };
+  loop();
 
   setInterval(() => flushOutbox({ onNeedsProvisioning }), 15_000);
   setInterval(pull, 60_000);

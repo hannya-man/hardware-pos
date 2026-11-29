@@ -60,7 +60,9 @@ const URL_BASE = 'https://test-ref.supabase.co';
 globalThis.__ENV__ = { VITE_SUPABASE_URL: URL_BASE, VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test', PROD: false };
 const serverFetch = fakeFetch(server, URL_BASE);
 let slowNext = null; // { fn, ms }: hold the next call to that function, like a slow connection
+let pingFails = false; // the quick online check never gets through, though everything else does
 globalThis.fetch = async (url, init) => {
+  if (pingFails && String(url).endsWith('/rpc/pos_ping')) throw new TypeError('Failed to fetch');
   if (slowNext && String(url).endsWith(`/rpc/${slowNext.fn}`)) {
     const { ms } = slowNext;
     slowNext = null;
@@ -348,6 +350,27 @@ try {
   await sleep(2500);
   check('no password prompt left behind after signing out', !doc.querySelector('.overlay-top'), doc.querySelector('.overlay-top')?.textContent);
 
+  // A shift left open from an earlier day (never ended) doesn't carry on:
+  // the next day's sign-in asks for a blind count before anything is sold,
+  // and that count ends the old shift and starts today's.
+  const anaOpen = await appDb.db.shift_logs.where('status').equals('open').filter((s) => s.cashier_id === anaId).first();
+  await appDb.db.shift_logs.update(anaOpen.id, { started_at: new Date(Date.now() - 26 * 3600e3).toISOString() });
+  await signIn('Ana Reyes', '1234');
+  const newDay = await waitFor('the count for a new day', () => doc.querySelector('.overlay-top'));
+  check("a shift from an earlier day: the count can't be skipped, and says why", newDay.textContent.includes('was never ended')
+    && !newDay.querySelector('[data-close]') && $('viewBilling').hidden, newDay.textContent);
+  await answer('750');
+  await waitFor('the Sell screen after the count', () => !$('appShell').hidden && !$('viewBilling').hidden);
+  const oldShift = await appDb.db.shift_logs.get(anaOpen.id);
+  const todayShift = await appDb.db.shift_logs.where('status').equals('open').filter((s) => s.cashier_id === anaId).first();
+  check("...that count ended the old shift and started today's", oldShift.status === 'closed' && oldShift.counted_cash === 750
+    && todayShift && todayShift.id !== anaOpen.id && todayShift.opening_cash === 750, [oldShift, todayShift]);
+  await signOut();
+  await signIn('Ana Reyes', '1234');
+  await waitFor('back from a break, the same day', () => !$('appShell').hidden && !$('viewBilling').hidden);
+  check('...and a break the same day carries on, with no count', !doc.querySelector('.overlay-top'), doc.querySelector('.overlay-top')?.textContent);
+  await signOut();
+
   // An owner: every screen loads.
   await signIn('Rosa Cruz', '111111');
   await answer('0'); // the owner's own shift starts with an empty drawer
@@ -437,7 +460,7 @@ try {
 
   // The cashier's shift: its timeline, and a download that defuses formulas.
   await openScreen('shifts');
-  const anaShift = await waitFor("Ana's shift", () => rows('shiftsTable').find((r) => r.textContent.includes('Ana Reyes')));
+  const anaShift = await waitFor("Ana's shift with her sales", () => rows('shiftsTable').find((r) => r.textContent.includes('Ana Reyes') && r.children[4].querySelector('.cell-sub')?.textContent !== '0 sales'));
   anaShift.click();
   await waitFor('the shift timeline', () => !$('shiftDetail').hidden && $('shiftTimeline').textContent.includes('Sale ·'));
   $('shiftDownloadBtn').click();
@@ -462,6 +485,17 @@ try {
   await appDb.db.outbox_queue.where('entity_type').equals('spaceship').delete();
   await appSync.flushOutbox();
   await waitFor('the count to clear', () => !$('statusLabel').textContent.includes('not synced'));
+
+  // Slow store internet: the quick online check fails, but the server answers
+  // everything else. Whatever the server answers counts, so a Sync now that
+  // works says Online, not Offline.
+  pingFails = true;
+  window.dispatchEvent(new window.Event('offline'));
+  await waitFor('Offline', () => $('statusLabel').textContent.startsWith('Offline'));
+  $('syncNowBtn').click();
+  await waitFor('Online again, from the sync itself', () => $('statusLabel').textContent.startsWith('Online'));
+  check('the status follows what the server actually answers', $('statusLabel').textContent.startsWith('Online') && !$('statusPill').classList.contains('offline'));
+  pingFails = false;
 
   // A busy day: 120 more sales; the Sales list shows 100, then the rest.
   const product = await one(`select id, sku, name, unit_price::float as price from public.products order by sku limit 1 offset 30`);

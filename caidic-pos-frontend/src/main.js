@@ -351,18 +351,26 @@ async function enterApp(user, logEvent, password = null, { connected = false } =
 
   const terminalId = await getTerminalId();
   let shift = await getOpenShift(terminalId, user.id);
-  const resumed = !!shift;
-  if (!shift) {
+  // A shift is one day's work: one left open from an earlier day (never
+  // ended) doesn't carry on. Today starts with a count like any other day.
+  const stale = shift && new Date(shift.started_at).toDateString() !== new Date().toDateString() ? shift : null;
+  const resumed = !!shift && !stale;
+  if (!resumed) {
     // A blind count: no amount is suggested, so what's entered is what was counted.
+    // Nothing can be sold until it's done: there's no Cancel, and Escape does nothing.
     const cash = await showPrompt(`Hi, ${user.full_name.split(' ')[0]}! Start your shift`, {
-      message: 'Count all the money in the drawer and enter the total (0 if it is empty).',
+      message: stale
+        ? `Your shift from ${new Date(stale.started_at).toLocaleDateString('en-PH', { month: 'long', day: 'numeric' })} was never ended. Count all the money in the drawer and enter the total: this ends that shift and starts today's.`
+        : 'Count all the money in the drawer and enter the total (0 if it is empty).',
       placeholder: '0.00',
       inputmode: 'decimal',
       confirmLabel: 'Start shift',
       cancelLabel: null,
       onConfirm: (value) => (sanitizeDecimal(value).trim() ? null : 'Enter the amount you counted (0 if the drawer is empty).'),
     });
-    await openShift({ cashier_id: user.id, opening_cash: Number(sanitizeDecimal(cash)) || 0 });
+    const counted = Number(sanitizeDecimal(cash)) || 0;
+    if (stale) await closeShift({ shift_id: stale.id, counted_cash: counted });
+    await openShift({ cashier_id: user.id, opening_cash: counted });
     shift = await getOpenShift(terminalId, user.id);
   }
 
